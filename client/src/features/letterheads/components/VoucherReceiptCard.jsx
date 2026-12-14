@@ -329,7 +329,8 @@ export function VoucherReceiptCard({ userRole = 'SUPER_USER' }) {
     setPayerName('');
     setPayerCompany('IIPC Canada');
     setPayerAddress('132 main st south, Rockwood ON n0b 2k0');
-    setPayerEmail('info@iipc.ca');
+    setPayerEmail('info@iipccanada.com;accounts@iipccanada.com');
+    setPayerEmailError('');
 
     // Fresh blank line item
     setItems([
@@ -927,8 +928,48 @@ export function VoucherReceiptCard({ userRole = 'SUPER_USER' }) {
     if (logoFileInputRef.current) logoFileInputRef.current.value = '';
   };
 
+  // Switch institutional letterhead style & sync default payer presets when appropriate
+  const handleLetterheadSelect = (val) => {
+    const nextType = val || 'iipc';
+    setLetterheadType(nextType);
+
+    if (nextType === 'iipc') {
+      if (!payerCompany || payerCompany === 'Blessed Properties' || payerCompany === 'Blessed Properties (BP)') {
+        setPayerCompany('IIPC Canada');
+      }
+      if (!payerAddress) {
+        setPayerAddress('132 main st south, Rockwood ON n0b 2k0');
+      }
+      if (!payerEmail || payerEmail.includes('blessedproperties.ca') || payerEmail === 'info@iipc.ca') {
+        setPayerEmail('info@iipccanada.com;accounts@iipccanada.com');
+        setPayerEmailError('');
+      }
+    } else if (nextType === 'bp') {
+      if (!payerCompany || payerCompany === 'IIPC Canada') {
+        setPayerCompany('Blessed Properties');
+      }
+      if (!payerEmail || payerEmail.includes('iipccanada.com') || payerEmail === 'info@iipc.ca') {
+        setPayerEmail('info@blessedproperties.ca;accounts@blessedproperties.ca;');
+        setPayerEmailError('');
+      }
+    }
+  };
+
+  // Update payer email with strict multi-email regex validation
+  const handlePayerEmailChange = (val) => {
+    setPayerEmail(val);
+    const { isValid, error } = validateEmails(val);
+    setPayerEmailError(isValid ? '' : (error || 'Invalid email address format.'));
+  };
+
   // Save / Generate Voucher
   const handleGenerateVoucher = async () => {
+    const emailValidation = validateEmails(payerEmail);
+    if (!emailValidation.isValid) {
+      setPayerEmailError(emailValidation.error || 'Invalid email address format.');
+      setErrorMsg(emailValidation.error || 'Please enter valid Payer Email address(es).');
+      return;
+    }
     try {
       setLoading(true);
       setErrorMsg('');
