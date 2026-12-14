@@ -435,9 +435,9 @@ export function BoardMeetingMinutesCard({ user, userRole = 'SUPER_USER' }) {
 
   // Copy Direct Link for Board Members
   const handleCopyDirectLink = () => {
-    const url = window.location.origin + '/login?redirect=' + encodeURIComponent(window.location.pathname + window.location.search);
+    const url = `${window.location.origin}/?tab=board-minutes`;
     navigator.clipboard?.writeText(url);
-    setSuccessMsg('Sign-off portal link copied to clipboard! Share with directors to sign.');
+    setSuccessMsg(`Direct Board Minutes link copied: ${url} — Share with directors to sign in and sign.`);
   };
 
   if (loading) {

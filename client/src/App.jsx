@@ -54,7 +54,20 @@ export default function App() {
   const getRequestedTabFromUrl = () => {
     try {
       const params = new URLSearchParams(window.location.search);
-      const tab = params.get("tab") || params.get("page");
+      const tab = params.get("tab") || params.get("page") || "";
+      const redirectParam = params.get("redirect") || "";
+      const pathLower = (window.location.pathname || "").toLowerCase();
+      if (
+        tab === "board-minutes" ||
+        tab === "board_minutes" ||
+        tab === "letterheads" ||
+        tab === "meeting-minutes" ||
+        tab === "letterhead" ||
+        pathLower.includes("board-minutes") ||
+        redirectParam.includes("board-minutes")
+      ) {
+        return AppTab.LETTERHEADS;
+      }
       if (
         tab === "board-minutes" ||
         tab === "board_minutes" ||
@@ -148,7 +161,7 @@ export default function App() {
     return (
       <Container size="lg" py={{ base: 40, sm: 80 }}>
         <LoginPage
-          onSuccess={() => setActiveTab(AppTab.DASHBOARD)}
+          onSuccess={() => setActiveTab(getRequestedTabFromUrl() || AppTab.DASHBOARD)}
           onSwitchToRegister={() => setActiveTab(AppTab.REGISTER)}
         />
       </Container>

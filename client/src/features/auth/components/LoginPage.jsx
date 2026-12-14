@@ -35,6 +35,15 @@ export function LoginPage({ onSuccess }) {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState(null);
   const [successMsg, setSuccessMsg] = useState(null);
+  const isBoardMinutesSignoff = (() => {
+    try {
+      const p = new URLSearchParams(window.location.search);
+      const t = (p.get('tab') || p.get('page') || p.get('redirect') || '').toLowerCase();
+      return t.includes('board-minutes') || t.includes('board_minutes') || t.includes('meeting-minutes');
+    } catch {
+      return false;
+    }
+  })();
 
   // Check URL on load for resetToken
   useEffect(() => {
@@ -159,10 +168,12 @@ export function LoginPage({ onSuccess }) {
             <IconLock size={32} color="#334155" />
           </Box>
           <Title order={2} ta="center" c="#1e293b" fw={700} style={{ letterSpacing: '-0.5px' }}>
-            Sign In to Portal
+            {isBoardMinutesSignoff ? 'Board Meeting Minutes Sign-Off' : 'Sign In to Portal'}
           </Title>
           <Text size="sm" c="dimmed" ta="center">
-            Enter your credentials to access the portal.
+            {isBoardMinutesSignoff
+              ? 'Sign in with your IIPC Canada account to review and sign the official Board Meeting Minutes.'
+              : 'Enter your credentials to access the portal.'}
           </Text>
         </Stack>
 
