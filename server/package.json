@@ -29,7 +29,9 @@
     "jszip": "^3.10.2",
     "mongoose": "^8.24.4",
     "multer": "^2.3.0",
-    "nodemailer": "^10.3.1"
+    "nodemailer": "^10.3.1",
+    "wls-portal-app": "file:..",
+    "zod": "^3.23.8"
   },
   "devDependencies": {
     "nodemon": "^3.1.3",

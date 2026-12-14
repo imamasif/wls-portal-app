@@ -28,6 +28,8 @@ import ayatsRoutes from "./src/features/ayats/index.js";
 import iipcEventsRoutes from "./src/features/iipc-events/index.js";
 import letterheadRoutes from "./src/features/letterheads/index.js";
 import buildingMaintenanceRoutes, { BuildingMaintenanceUseCase } from "./src/features/building-maintenance/index.js";
+import { createHwyHelpRouter } from "./src/features/hwy-help/router.js";
+import { seedDatabaseIfEmpty as seedHwyHelpIfEmpty } from "./src/features/hwy-help/seed/seedData.js";
 import path from "path";
 import { fileURLToPath } from "url";
 
@@ -74,6 +76,7 @@ connectDB().then(async () => {
   }
   try {
     BuildingMaintenanceUseCase.seedInitialDataIfEmpty().catch(() => {});
+    seedHwyHelpIfEmpty().then((r) => console.log(`[HwyHelp] MongoDB seed check: ${JSON.stringify(r)}`)).catch((hErr) => console.warn("[HwyHelp] Auto-seed note:", hErr.message));
   } catch (bmErr) {
     console.warn("Building maintenance auto-seed note:", bmErr.message);
   }
@@ -104,6 +107,10 @@ app.use("/api/ayats", ayatsRoutes);
 app.use("/api/iipc-events", iipcEventsRoutes);
 app.use("/api/letterheads", letterheadRoutes);
 app.use("/api/building-maintenance", buildingMaintenanceRoutes);
+app.use("/api/hwy-help", createHwyHelpRouter());
+app.get(["/HwyHelp", "/HwyHelp/*"], (_req, res) => {
+  res.sendFile(path.join(clientPublicDir, "HwyHelp", "index.html"));
+});
 
 // 3. Seed Route
 app.post("/api/seed", async (req, res) => {
