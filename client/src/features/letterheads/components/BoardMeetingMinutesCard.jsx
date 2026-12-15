@@ -124,7 +124,7 @@ export function BoardMeetingMinutesCard({ user, userRole = 'SUPER_USER' }) {
     try {
       setLoading(true);
       setError(null);
-      const data = await letterheadApi.getMeetingMinutes(userRole);
+      const data = await letterheadApi.getMeetingMinutes(userRole, user?.email);
       if (data?.meetingMinute) {
         setMeetingMinute(data.meetingMinute);
         setMetaForm({
@@ -154,7 +154,7 @@ export function BoardMeetingMinutesCard({ user, userRole = 'SUPER_USER' }) {
         })
         .catch((e) => console.warn('Could not load portal users:', e));
     }
-  }, [userRole, isSuperUser]);
+  }, [userRole, isSuperUser, user?.email]);
 
   // Signatories partitioning based on attendance
   const signatories = meetingMinute?.signatories || [];

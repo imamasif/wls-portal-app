@@ -2,6 +2,13 @@ import axios from 'axios';
 
 const API_BASE = '/api/letterheads';
 
+function buildHeaders(userRole = 'SUPER_USER', userEmail = '') {
+  const headers = { 'x-user-role': userRole };
+  const email = (userEmail || '').trim();
+  if (email) headers['x-user-email'] = email;
+  return headers;
+}
+
 export const letterheadApi = {
   async generateLetterhead({ file, template, includeBismillah, includeWatermark, customDate, userRole = 'SUPER_USER' }) {
     const formData = new FormData();
@@ -53,10 +60,12 @@ export const letterheadApi = {
     return res.data;
   },
 
-  // Board Meeting Minutes API
-  async getMeetingMinutes(userRole = 'SUPER_USER') {
+  // Board Meeting Minutes API (sends both x-user-role and x-user-email so all director signatories can view & sign)
+  async getMeetingMinutes(userRole = 'SUPER_USER', userEmail = '') {
+    const email = (userEmail || '').trim();
     const res = await axios.get(`${API_BASE}/meeting-minutes`, {
-      headers: { 'x-user-role': userRole },
+      params: email ? { userEmail: email } : undefined,
+      headers: buildHeaders(userRole, email),
     });
     return res.data;
   },
@@ -68,11 +77,12 @@ export const letterheadApi = {
     return res.data;
   },
 
-  async signMeetingMinute({ id, signatoryId, signatureDataUrl, signDate, signTime, userRole = 'SUPER_USER' }) {
+  async signMeetingMinute({ id, signatoryId, signatureDataUrl, signDate, signTime, userRole = 'SUPER_USER', userEmail = '' }) {
+    const email = (userEmail || '').trim();
     const res = await axios.post(
       `${API_BASE}/meeting-minutes/${id}/sign`,
-      { signatoryId, signatureDataUrl, signDate, signTime },
-      { headers: { 'x-user-role': userRole } }
+      { signatoryId, signatureDataUrl, signDate, signTime, userEmail: email },
+      { headers: buildHeaders(userRole, email) }
     );
     return res.data;
   },
