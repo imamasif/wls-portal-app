@@ -20,6 +20,7 @@ import {
   SkipForward,
   Repeat,
   Volume2,
+  Megaphone,
   Eye,
   X,
 } from "lucide-react";
@@ -34,6 +35,33 @@ const SURAH_LENGTHS = [
   56, 40, 31, 50, 40, 46, 42, 29, 19, 36, 25, 22, 17, 19, 26, 30, 20, 15, 21,
   11, 8, 8, 19, 5, 8, 8, 11, 11, 8, 3, 9, 5, 4, 7, 3, 6, 3, 5, 4, 5, 6,
 ];
+
+// All 114 Surah Names (clean phonetic spelling for clear voice announcement)
+const SURAH_NAMES = [
+  "Al-Fatihah", "Al-Baqarah", "Ali Imran", "An-Nisa", "Al-Maidah", "Al-Anam",
+  "Al-Araf", "Al-Anfal", "At-Tawbah", "Yunus", "Hud", "Yusuf", "Ar-Rad", "Ibrahim",
+  "Al-Hijr", "An-Nahl", "Al-Isra", "Al-Kahf", "Maryam", "Taha", "Al-Anbiya", "Al-Hajj",
+  "Al-Muminun", "An-Nur", "Al-Furqan", "Ash-Shuara", "An-Naml", "Al-Qasas",
+  "Al-Ankabut", "Ar-Rum", "Luqman", "As-Sajdah", "Al-Ahzab", "Saba", "Fatir", "Ya-Sin",
+  "As-Saffat", "Sad", "Az-Zumar", "Ghafir", "Fussilat", "Ash-Shura", "Az-Zukhruf",
+  "Ad-Dukhan", "Al-Jathiyah", "Al-Ahqaf", "Muhammad", "Al-Fath", "Al-Hujurat", "Qaf",
+  "Adh-Dhariyat", "At-Tur", "An-Najm", "Al-Qamar", "Ar-Rahman", "Al-Waqiah", "Al-Hadid",
+  "Al-Mujadila", "Al-Hashr", "Al-Mumtahanah", "As-Saff", "Al-Jumuah", "Al-Munafiqun",
+  "At-Taghabun", "At-Talaq", "At-Tahrim", "Al-Mulk", "Al-Qalam", "Al-Haqqah", "Al-Maarij",
+  "Nuh", "Al-Jinn", "Al-Muzzammil", "Al-Muddaththir", "Al-Qiyamah", "Al-Insan",
+  "Al-Mursalat", "An-Naba", "An-Naziat", "Abasa", "At-Takwir", "Al-Infitar",
+  "Al-Mutaffifin", "Al-Inshiqaq", "Al-Buruj", "At-Tariq", "Al-Ala", "Al-Ghashiyah",
+  "Al-Fajr", "Al-Balad", "Ash-Shams", "Al-Layl", "Ad-Duhaa", "Ash-Sharh", "At-Tin",
+  "Al-Alaq", "Al-Qadr", "Al-Bayyinah", "Az-Zalzalah", "Al-Adiyat", "Al-Qariah",
+  "At-Takathur", "Al-Asr", "Al-Humazah", "Al-Fil", "Quraysh", "Al-Maun", "Al-Kawthar",
+  "Al-Kafirun", "An-Nasr", "Al-Masad", "Al-Ikhlas", "Al-Falaq", "An-Nas",
+];
+
+function getSurahName(surahNum, fallbackName = "") {
+  const s = Number(surahNum);
+  if (s >= 1 && s <= 114) return SURAH_NAMES[s - 1];
+  return fallbackName || `Surah ${s}`;
+}
 
 export const QURAN_RECITERS = [
   {
@@ -115,9 +143,14 @@ export function LectureAudioReciterBar({
   const audioRef = useRef(null);
   const preloadRef = useRef(null);
   const candidateIdxRef = useRef(0);
+  const playTokenRef = useRef(0);
+  const speechFallbackTimerRef = useRef(null);
+  const isAnnouncingRef = useRef(false);
 
   const [reciterKey, setReciterKey] = useState("alafasy");
   const [loopEnabled, setLoopEnabled] = useState(true);
+  const [announceRef, setAnnounceRef] = useState(true);
+  const [isAnnouncing, setIsAnnouncing] = useState(false);
   const [repeatPerAyat, setRepeatPerAyat] = useState("1");
   const [currentRepeatNum, setCurrentRepeatNum] = useState(1);
   const [loopCount, setLoopCount] = useState(1);
@@ -126,11 +159,12 @@ export function LectureAudioReciterBar({
   const [audioProgress, setAudioProgress] = useState(0);
   const [audioError, setAudioError] = useState("");
 
-  // Keep refs of live settings for audio `onended` callback without recreating audio elements
+  // Keep refs of live settings for audio/speech callbacks without recreating elements
   const stateRef = useRef({
     playlist,
     currentIndex,
     loopEnabled,
+    announceRef,
     repeatPerAyat: Number(repeatPerAyat),
     currentRepeatNum,
     isPlaying,
@@ -139,31 +173,124 @@ export function LectureAudioReciterBar({
     playlist,
     currentIndex,
     loopEnabled,
+    announceRef,
     repeatPerAyat: Number(repeatPerAyat),
     currentRepeatNum,
     isPlaying,
   };
 
   const currentVerse = playlist?.[currentIndex] || null;
+  const currentSurahName = currentVerse
+    ? getSurahName(currentVerse.surah_number, currentVerse.surah_name)
+    : "";
 
-  // Cleanup audio when unmounting or closing
+  const cancelSpeech = () => {
+    if (speechFallbackTimerRef.current) {
+      clearTimeout(speechFallbackTimerRef.current);
+      speechFallbackTimerRef.current = null;
+    }
+    try {
+      if (typeof window !== "undefined" && window.speechSynthesis) {
+        window.speechSynthesis.cancel();
+      }
+    } catch {
+      // ignore speech synthesis errors
+    }
+    isAnnouncingRef.current = false;
+    setIsAnnouncing(false);
+  };
+
+  /**
+   * Announces "Chapter X, Surah Name, Verse Y" before starting Arabic recitation.
+   * Uses a token guard + 6s safety fallback so mobile/desktop browsers never stall.
+   */
+  const speakAnnouncementThenPlayAudio = (surah, surahName, ayah, token) => {
+    const startArabicAudio = () => {
+      if (playTokenRef.current !== token) return;
+      if (speechFallbackTimerRef.current) {
+        clearTimeout(speechFallbackTimerRef.current);
+        speechFallbackTimerRef.current = null;
+      }
+      isAnnouncingRef.current = false;
+      setIsAnnouncing(false);
+      if (!stateRef.current.isPlaying || !audioRef.current) return;
+      setAudioLoading(true);
+      const p = audioRef.current.play();
+      if (p && typeof p.catch === "function") {
+        p.catch(() => setAudioLoading(false));
+      }
+    };
+
+    const canSpeak =
+      stateRef.current.announceRef &&
+      typeof window !== "undefined" &&
+      "speechSynthesis" in window &&
+      typeof window.SpeechSynthesisUtterance === "function";
+
+    if (!canSpeak) {
+      startArabicAudio();
+      return;
+    }
+
+    try {
+      cancelSpeech();
+      isAnnouncingRef.current = true;
+      setIsAnnouncing(true);
+      const spokenText = `Chapter ${surah}, Surah ${surahName}, Verse ${ayah}.`;
+      const utterance = new window.SpeechSynthesisUtterance(spokenText);
+      utterance.lang = "en-US";
+      utterance.rate = 0.95;
+      utterance.pitch = 1.0;
+
+      // Prefer a natural English voice if available
+      const voices = window.speechSynthesis.getVoices?.() || [];
+      const preferredVoice =
+        voices.find((v) => v.lang?.toLowerCase().startsWith("en") && /natural|google|samantha|aria|guy/i.test(v.name)) ||
+        voices.find((v) => v.lang?.toLowerCase().startsWith("en"));
+      if (preferredVoice) utterance.voice = preferredVoice;
+
+      let finished = false;
+      const done = () => {
+        if (finished) return;
+        finished = true;
+        startArabicAudio();
+      };
+
+      utterance.onend = done;
+      utterance.onerror = done;
+
+      // Safety fallback in case a browser drops the speech onend event
+      speechFallbackTimerRef.current = setTimeout(done, 6000);
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      startArabicAudio();
+    }
+  };
+
+  // Cleanup audio & speech when unmounting or closing
   useEffect(() => {
-    if (!isOpen && audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.removeAttribute("src");
-      audioRef.current.load();
+    if (!isOpen) {
+      playTokenRef.current += 1;
+      cancelSpeech();
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.removeAttribute("src");
+        audioRef.current.load();
+      }
     }
   }, [isOpen]);
 
   useEffect(() => {
     return () => {
+      playTokenRef.current += 1;
+      cancelSpeech();
       if (audioRef.current) {
         audioRef.current.pause();
       }
     };
   }, []);
 
-  // Load & play whenever currentIndex, playlist, reciterKey, or isOpen changes
+  // Load, announce Chapter/Surah/Verse, & play whenever currentIndex, playlist, reciterKey, or isOpen changes
   useEffect(() => {
     if (!isOpen || !currentVerse || !audioRef.current) return;
 
@@ -171,6 +298,10 @@ export function LectureAudioReciterBar({
     const surah = Number(currentVerse.surah_number);
     const ayah = Number(currentVerse.ayat_number);
     if (!surah || !ayah) return;
+
+    const token = ++playTokenRef.current;
+    cancelSpeech();
+    audio.pause();
 
     const candidates = buildAudioCandidates(surah, ayah, reciterKey);
     candidateIdxRef.current = 0;
@@ -201,13 +332,8 @@ export function LectureAudioReciterBar({
     }
 
     if (isPlaying) {
-      setAudioLoading(true);
-      const p = audio.play();
-      if (p && typeof p.catch === "function") {
-        p.catch(() => {
-          setAudioLoading(false);
-        });
-      }
+      const surahName = getSurahName(surah, currentVerse.surah_name);
+      speakAnnouncementThenPlayAudio(surah, surahName, ayah, token);
     }
   }, [isOpen, currentIndex, playlist, reciterKey]);
 
@@ -216,11 +342,16 @@ export function LectureAudioReciterBar({
     const audio = audioRef.current;
     if (!isOpen || !audio || !currentVerse) return;
     if (isPlaying) {
-      const p = audio.play();
-      if (p && typeof p.catch === "function") {
-        p.catch(() => {});
+      // Only resume audio directly if not currently mid-announcement
+      if (!isAnnouncingRef.current && audio.paused) {
+        const p = audio.play();
+        if (p && typeof p.catch === "function") {
+          p.catch(() => {});
+        }
       }
     } else {
+      playTokenRef.current += 1;
+      cancelSpeech();
       audio.pause();
     }
   }, [isPlaying, isOpen]);
@@ -261,10 +392,17 @@ export function LectureAudioReciterBar({
     if (shouldLoop) {
       setLoopCount((c) => c + 1);
       if (idx === 0 && audioRef.current) {
-        // Single-ayat lecture loop
+        // Single-ayat lecture loop — re-announce Chapter/Surah/Verse before repeating loop
         setCurrentRepeatNum(1);
         audioRef.current.currentTime = 0;
-        audioRef.current.play().catch(() => {});
+        const v = list[0];
+        const token = ++playTokenRef.current;
+        speakAnnouncementThenPlayAudio(
+          Number(v.surah_number),
+          getSurahName(v.surah_number, v.surah_name),
+          Number(v.ayat_number),
+          token
+        );
       } else {
         onIndexChange(0);
       }
@@ -434,8 +572,13 @@ export function LectureAudioReciterBar({
                 leftSection={<Volume2 size={11} />}
                 style={{ fontFamily: "monospace", fontWeight: 800 }}
               >
-                {verseRef}
+                {verseRef} • {currentSurahName}
               </Badge>
+              {isAnnouncing && (
+                <Badge color="grape" variant="filled" size="xs">
+                  🗣️ Announcing Ch. {currentVerse.surah_number} ({currentSurahName}), Verse {currentVerse.ayat_number}...
+                </Badge>
+              )}
               <Badge color="indigo" variant="light" size="xs">
                 Ayat {currentIndex + 1} / {playlist.length}
               </Badge>
@@ -466,8 +609,28 @@ export function LectureAudioReciterBar({
           </Box>
         </Group>
 
-        {/* Right: Memorization Controls (Loop, Repeat/Ayat, Reciter, Speed, Inspect) */}
+        {/* Right: Memorization Controls (Announce, Loop, Repeat/Ayat, Reciter, Speed, Inspect) */}
         <Group gap={6} align="center" wrap="wrap">
+          <Tooltip
+            label={
+              announceRef
+                ? "Voice Announcement ON: Speaks Chapter #, Surah Name & Verse # before each ayat"
+                : "Voice Announcement OFF (Click to announce Chapter, Surah Name & Verse)"
+            }
+            withArrow
+          >
+            <ActionIcon
+              variant={announceRef ? "filled" : "light"}
+              color="grape"
+              radius="md"
+              size="md"
+              onClick={() => setAnnounceRef((v) => !v)}
+              aria-label="Toggle chapter and verse voice announcement"
+            >
+              <Megaphone size={15} />
+            </ActionIcon>
+          </Tooltip>
+
           <Tooltip label={loopEnabled ? "Loop Lecture ON (plays continuously)" : "Loop Lecture OFF"} withArrow>
             <ActionIcon
               variant={loopEnabled ? "filled" : "light"}
