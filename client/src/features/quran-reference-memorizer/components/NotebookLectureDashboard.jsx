@@ -27,6 +27,7 @@ import {
   getLectureIconUrl,
 } from "./notebookUtils";
 import { PdfFileIcon } from "./PdfFileIcon";
+import { AudioReciteIcon } from "./AudioReciteIcon";
 import { MediaIconBadge } from "./MediaIconBadge";
 
 export function NotebookLectureDashboard({
@@ -45,6 +46,8 @@ export function NotebookLectureDashboard({
   onSelectReaction,
   openActionModal,
   onOpenVideo,
+  isLectureReciting = false,
+  onToggleLectureAudio,
   isDark,
 }) {
   return (
@@ -197,6 +200,39 @@ export function NotebookLectureDashboard({
                   })()}
                 </button>
               </div>
+
+              {/* Matching PDF-Style Audio Recitation Icon Button (Loops all Ayats in this Lecture) */}
+              <Tooltip
+                label={
+                  currentLectureVerses.length === 0
+                    ? "No Quran ayats linked to recite in this lecture"
+                    : isLectureReciting
+                      ? `Reciting ${currentLectureVerses.length} Ayats in Loop — Click to Pause`
+                      : `Listen to All ${currentLectureVerses.length} Ayats in Continuous Loop (Memorization)`
+                }
+                withArrow
+                position="top"
+                offset={6}
+              >
+                <button
+                  type="button"
+                  className="pdf-doc-btn"
+                  aria-label="Listen to all Quran Ayats in this lecture in loop"
+                  disabled={currentLectureVerses.length === 0}
+                  onClick={() => onToggleLectureAudio?.()}
+                  title={
+                    isLectureReciting
+                      ? "Reciting Lecture Ayats — Click to Pause"
+                      : `Play All ${currentLectureVerses.length} Ayats in Loop`
+                  }
+                  style={{
+                    opacity: currentLectureVerses.length === 0 ? 0.45 : 1,
+                    cursor: currentLectureVerses.length === 0 ? "not-allowed" : "pointer",
+                  }}
+                >
+                  <AudioReciteIcon size={42} isPlaying={isLectureReciting} />
+                </button>
+              </Tooltip>
 
               {/* Real 3D PDF Document SVG Icon Button with tactile click feel */}
               <Tooltip

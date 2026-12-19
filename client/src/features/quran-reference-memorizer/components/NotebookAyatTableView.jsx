@@ -9,10 +9,14 @@ import {
   Stack,
   SegmentedControl,
   Box,
+  ActionIcon,
+  Tooltip,
 } from "@mantine/core";
 import {
   BookOpen,
   Play,
+  Pause,
+  Volume2,
   Layers,
 } from "lucide-react";
 import {
@@ -41,6 +45,10 @@ export function NotebookAyatTableView({
   onOpenCitationsModal,
   onOpenVideo,
   onOpenMultiVideo,
+  activeRecitingIndex = null,
+  isRecitingThisLecture = false,
+  isRecitingPlaying = false,
+  onPlayFromVerseIndex,
   isDark,
 }) {
   // Allow mobile users to optionally toggle to Table, defaulting to Cards on mobile
@@ -121,48 +129,89 @@ export function NotebookAyatTableView({
                     verse.urdu_translation ||
                     "";
 
-                  return (
-                    <Paper
-                      key={verse._id || idx}
-                      p="sm"
-                      radius="md"
-                      withBorder
-                      style={{
-                        background: isDark ? "#1a1b1e" : "#ffffff",
-                        borderColor: isDark ? "#2c2e33" : "#e2e8f0",
-                        boxShadow: "0 2px 8px rgba(0,0,0,0.04)",
-                        cursor: "pointer",
-                        transition: "transform 0.15s ease, box-shadow 0.15s ease",
-                      }}
-                      onClick={() => {
-                        onOpenAyatModal({
-                          ...verse,
-                          citations,
-                          category_name: activeCategory?.category_name,
-                          lecture_name: getLectureName(activeLecture?.lecture_name),
-                        });
-                      }}
-                    >
-                      {/* Top Row: Index, Verse Badge, Surah Name, and Action Buttons */}
-                      <Group justify="space-between" align="center" mb={8} wrap="wrap" gap={6}>
-                        <Group gap={6} align="center" wrap="nowrap">
-                          <span style={{ fontSize: 11, fontWeight: 700, color: "#94a3b8" }}>
-                            #{idx + 1}
-                          </span>
-                          <Badge
-                            color="indigo"
-                            size="md"
-                            variant="filled"
-                            style={{
-                              fontFamily: "monospace",
-                              fontWeight: 800,
-                              fontSize: 13,
-                              letterSpacing: "0.5px",
-                              padding: "4px 8px",
-                            }}
-                          >
-                            {formatVerseRef(verse.surah_number, verse.ayat_number)}
-                          </Badge>
+                    return (
+                      <Paper
+                        key={verse._id || idx}
+                        p="sm"
+                        radius="md"
+                        withBorder
+                        style={{
+                          background:
+                            isRecitingThisLecture && activeRecitingIndex === idx
+                              ? isDark
+                                ? "rgba(16, 185, 129, 0.16)"
+                                : "#ecfdf5"
+                              : isDark
+                                ? "#1a1b1e"
+                                : "#ffffff",
+                          borderColor:
+                            isRecitingThisLecture && activeRecitingIndex === idx
+                              ? "#10b981"
+                              : isDark
+                                ? "#2c2e33"
+                                : "#e2e8f0",
+                          boxShadow: "0 2px 8px rgba(0,0,0,0.04)",
+                          cursor: "pointer",
+                          transition: "transform 0.15s ease, box-shadow 0.15s ease",
+                        }}
+                        onClick={() => {
+                          onOpenAyatModal({
+                            ...verse,
+                            citations,
+                            category_name: activeCategory?.category_name,
+                            lecture_name: getLectureName(activeLecture?.lecture_name),
+                          });
+                        }}
+                      >
+                        {/* Top Row: Index, Verse Badge, Surah Name, and Action Buttons */}
+                        <Group justify="space-between" align="center" mb={8} wrap="wrap" gap={6}>
+                          <Group gap={6} align="center" wrap="nowrap">
+                            <span style={{ fontSize: 11, fontWeight: 700, color: "#94a3b8" }}>
+                              #{idx + 1}
+                            </span>
+                            {onPlayFromVerseIndex && (
+                              <ActionIcon
+                                size="sm"
+                                radius="xl"
+                                variant={
+                                  isRecitingThisLecture && activeRecitingIndex === idx
+                                    ? "filled"
+                                    : "light"
+                                }
+                                color="teal"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onPlayFromVerseIndex(idx);
+                                }}
+                                title="Recite continuously starting from this ayat"
+                              >
+                                {isRecitingThisLecture &&
+                                activeRecitingIndex === idx &&
+                                isRecitingPlaying ? (
+                                  <Pause size={12} fill="currentColor" />
+                                ) : (
+                                  <Volume2 size={13} />
+                                )}
+                              </ActionIcon>
+                            )}
+                            <Badge
+                              color={
+                                isRecitingThisLecture && activeRecitingIndex === idx
+                                  ? "teal"
+                                  : "indigo"
+                              }
+                              size="md"
+                              variant="filled"
+                              style={{
+                                fontFamily: "monospace",
+                                fontWeight: 800,
+                                fontSize: 13,
+                                letterSpacing: "0.5px",
+                                padding: "4px 8px",
+                              }}
+                            >
+                              {formatVerseRef(verse.surah_number, verse.ayat_number)}
+                            </Badge>
                           {verse.surah_name && (
                             <Text size="xs" fw={700} c={isDark ? "gray.3" : "dark.8"}>
                               {verse.surah_name}
@@ -375,11 +424,23 @@ export function NotebookAyatTableView({
                 <Table.Tbody>
                   {currentLectureVerses.map((verse, idx) => {
                     const videoList = getAyatVideoList(verse);
+                    const isActiveReciteRow =
+                      isRecitingThisLecture && activeRecitingIndex === idx;
 
                     return (
                       <Table.Tr
                         key={verse._id || idx}
                         className="excel-row"
+                        style={
+                          isActiveReciteRow
+                            ? {
+                                background: isDark
+                                  ? "rgba(16, 185, 129, 0.18)"
+                                  : "#ecfdf5",
+                                boxShadow: "inset 4px 0 0 #10b981",
+                              }
+                            : undefined
+                        }
                         onClick={() => {
                           const cKey = `${verse.surah_number}:${verse.ayat_number}`;
                           const citations = verseCitationsMap.get(cKey) || [];
@@ -396,21 +457,50 @@ export function NotebookAyatTableView({
                         </Table.Td>
 
                         <Table.Td style={{ whiteSpace: "nowrap", width: "1%" }}>
-                          <Badge
-                            color="indigo"
-                            size="sm"
-                            variant="filled"
-                            style={{
-                              fontFamily: "monospace",
-                              fontWeight: 800,
-                              fontSize: 12,
-                              letterSpacing: "0.5px",
-                              padding: "4px 8px",
-                            }}
-                            title={`${verse.surah_name || `Surah ${verse.surah_number}`}, Ayat ${verse.ayat_number}`}
-                          >
-                            {formatVerseRef(verse.surah_number, verse.ayat_number)}
-                          </Badge>
+                          <Group gap={6} wrap="nowrap" align="center">
+                            {onPlayFromVerseIndex && (
+                              <Tooltip
+                                label={
+                                  isActiveReciteRow && isRecitingPlaying
+                                    ? "Pause Recitation"
+                                    : "Play Lecture Loop Starting Here"
+                                }
+                                withArrow
+                              >
+                                <ActionIcon
+                                  size="sm"
+                                  radius="xl"
+                                  variant={isActiveReciteRow ? "filled" : "light"}
+                                  color="teal"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onPlayFromVerseIndex(idx);
+                                  }}
+                                >
+                                  {isActiveReciteRow && isRecitingPlaying ? (
+                                    <Pause size={12} fill="currentColor" />
+                                  ) : (
+                                    <Volume2 size={13} />
+                                  )}
+                                </ActionIcon>
+                              </Tooltip>
+                            )}
+                            <Badge
+                              color={isActiveReciteRow ? "teal" : "indigo"}
+                              size="sm"
+                              variant="filled"
+                              style={{
+                                fontFamily: "monospace",
+                                fontWeight: 800,
+                                fontSize: 12,
+                                letterSpacing: "0.5px",
+                                padding: "4px 8px",
+                              }}
+                              title={`${verse.surah_name || `Surah ${verse.surah_number}`}, Ayat ${verse.ayat_number}`}
+                            >
+                              {formatVerseRef(verse.surah_number, verse.ayat_number)}
+                            </Badge>
+                          </Group>
                         </Table.Td>
 
                         <Table.Td>

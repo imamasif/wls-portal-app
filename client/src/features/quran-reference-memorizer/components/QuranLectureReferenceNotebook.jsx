@@ -25,6 +25,8 @@ import { NotebookCitationsModal } from "./NotebookCitationsModal";
 import { NotebookMultiVideoModal } from "./NotebookMultiVideoModal";
 import { NotebookActionModal } from "./NotebookActionModal";
 import { NotebookVideoPlayerModal } from "./NotebookVideoPlayerModal";
+import { LectureAudioReciterBar } from "./LectureAudioReciterBar";
+import { AudioReciteIcon } from "./AudioReciteIcon";
 
 // Utilities & Constants
 import {
@@ -155,6 +157,17 @@ export function QuranLectureReferenceNotebook({ user }) {
   // Pop Action Modal for orbital buttons: 'pdf' | 'episodes' | 'verses'
   const [activeActionModal, setActiveActionModal] = useState(null);
   const [actionModalLecture, setActionModalLecture] = useState(null);
+
+  // Continuous Looping Lecture Audio Recitation State
+  const [audioSession, setAudioSession] = useState({
+    open: false,
+    isPlaying: false,
+    lectureKey: "",
+    lectureTitle: "",
+    categoryName: "",
+    playlist: [],
+    currentIndex: 0,
+  });
 
   // Fetch Meta Categories on mount or manual refresh
   const fetchMetadata = useCallback(() => {
@@ -586,6 +599,83 @@ export function QuranLectureReferenceNotebook({ user }) {
     const raw = activeLecture.ayat_references || [];
     return processAndSortAyats(raw);
   }, [activeLecture, filterSurah, filterAyat, searchQuery, sortField]);
+
+  // Unique key for the currently visible Category -> Lecture
+  const currentLectureAudioKey = useMemo(() => {
+    if (!activeCategory || !activeLecture) return "";
+    return `${activeLanguage}_${String(activeCategory._id || activeCategory.category_id || "")}_${String(activeLecture._id || activeLecture.lecture_id || "")}`;
+  }, [activeLanguage, activeCategory, activeLecture]);
+
+  const isCurrentLectureLoadedInAudio =
+    audioSession.open && audioSession.lectureKey === currentLectureAudioKey;
+  const isCurrentLectureReciting =
+    isCurrentLectureLoadedInAudio && audioSession.isPlaying;
+
+  // Toggle continuous loop playback for all ayats in the currently viewed Category -> Lecture
+  const handleToggleLectureAudio = useCallback(() => {
+    if (!activeLecture || !currentLectureVerses || currentLectureVerses.length === 0) return;
+
+    // If this exact lecture is already loaded in the player, toggle Play / Pause
+    if (audioSession.open && audioSession.lectureKey === currentLectureAudioKey) {
+      setAudioSession((prev) => ({ ...prev, isPlaying: !prev.isPlaying }));
+      return;
+    }
+
+    // Otherwise start fresh from Ayat #1 of this lecture in continuous loop
+    setAudioSession({
+      open: true,
+      isPlaying: true,
+      lectureKey: currentLectureAudioKey,
+      lectureTitle: getLectureName(activeLecture.lecture_name),
+      categoryName: activeCategory?.category_name || "",
+      playlist: [...currentLectureVerses],
+      currentIndex: 0,
+    });
+  }, [activeCategory, activeLecture, currentLectureVerses, currentLectureAudioKey, audioSession.open, audioSession.lectureKey]);
+
+  // Start (or pause/resume) continuous lecture loop from a specific row index in the Ayat table
+  const handlePlayFromVerseIndex = useCallback(
+    (startIdx) => {
+      if (!activeLecture || !currentLectureVerses || currentLectureVerses.length === 0) return;
+      const safeIdx = Math.max(0, Math.min(startIdx, currentLectureVerses.length - 1));
+
+      if (
+        audioSession.open &&
+        audioSession.lectureKey === currentLectureAudioKey &&
+        audioSession.currentIndex === safeIdx
+      ) {
+        setAudioSession((prev) => ({ ...prev, isPlaying: !prev.isPlaying }));
+        return;
+      }
+
+      setAudioSession({
+        open: true,
+        isPlaying: true,
+        lectureKey: currentLectureAudioKey,
+        lectureTitle: getLectureName(activeLecture.lecture_name),
+        categoryName: activeCategory?.category_name || "",
+        playlist: [...currentLectureVerses],
+        currentIndex: safeIdx,
+      });
+    },
+    [
+      activeCategory,
+      activeLecture,
+      currentLectureVerses,
+      currentLectureAudioKey,
+      audioSession.open,
+      audioSession.lectureKey,
+      audioSession.currentIndex,
+    ]
+  );
+
+  const handleStopLectureAudio = useCallback(() => {
+    setAudioSession((prev) => ({
+      ...prev,
+      open: false,
+      isPlaying: false,
+    }));
+  }, []);
 
   // Global 114-Chapter Concordance Mode
   const chapterConcordance = useMemo(() => {
@@ -1340,6 +1430,35 @@ export function QuranLectureReferenceNotebook({ user }) {
                           onSelectReaction={handleSelectReaction}
                           openActionModal={openActionModal}
                           onOpenVideo={handleOpenVideo}
+                          isLectureReciting={isCurrentLectureReciting}
+                          onToggleLectureAudio={handleToggleLectureAudio}
+                          isDark={isDark}
+                        />
+
+                        <LectureAudioReciterBar
+                          playlist={audioSession.playlist}
+                          lectureTitle={audioSession.lectureTitle}
+                          categoryName={audioSession.categoryName}
+                          isOpen={audioSession.open}
+                          isPlaying={audioSession.isPlaying}
+                          currentIndex={audioSession.currentIndex}
+                          onIndexChange={(nextIdx) =>
+                            setAudioSession((prev) => ({ ...prev, currentIndex: nextIdx }))
+                          }
+                          onPlayingChange={(playing) =>
+                            setAudioSession((prev) => ({ ...prev, isPlaying: playing }))
+                          }
+                          onStopAndClose={handleStopLectureAudio}
+                          onInspectVerse={(verse) => {
+                            const cKey = `${verse.surah_number}:${verse.ayat_number}`;
+                            const citations = verseCitationsMap.get(cKey) || [];
+                            handleOpenAyatModal({
+                              ...verse,
+                              citations,
+                              category_name: audioSession.categoryName || activeCategory?.category_name,
+                              lecture_name: audioSession.lectureTitle || getLectureName(activeLecture?.lecture_name),
+                            });
+                          }}
                           isDark={isDark}
                         />
 
@@ -1357,6 +1476,10 @@ export function QuranLectureReferenceNotebook({ user }) {
                           }
                           onOpenVideo={handleOpenVideo}
                           onOpenMultiVideo={setActiveMultiVideoModal}
+                          activeRecitingIndex={audioSession.currentIndex}
+                          isRecitingThisLecture={isCurrentLectureLoadedInAudio}
+                          isRecitingPlaying={audioSession.isPlaying}
+                          onPlayFromVerseIndex={handlePlayFromVerseIndex}
                           isDark={isDark}
                         />
                       </>
