@@ -40,6 +40,7 @@ export const bidUseCase = {
       payload.etaMinutes || estimateDriveMinutes(distanceToPickupKm, 74, sos.weatherCondition);
 
     const bidCode = `BID-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+    const roundedPrice = Number(payload.bidPrice.toFixed(2));
     const created = await bidRepository.create({
       bidCode,
       sosCode: sos.sosCode,
@@ -56,18 +57,216 @@ export const bidUseCase = {
         locationSource: eff.locationSource,
       },
       distanceToPickupKm,
-      bidPrice: Number(payload.bidPrice.toFixed(2)),
+      initialBidPrice: roundedPrice,
+      bidPrice: roundedPrice,
       etaMinutes: computedEta,
       includesWinch: payload.includesWinch,
       includesWarmCabSeats: payload.includesWarmCabSeats,
       acceptsCaaReimbursement: payload.acceptsCaaReimbursement,
       notes: payload.notes,
+      negotiationStatus: "NONE",
+      negotiationHistory: [
+        {
+          actor: "VENDOR",
+          action: "INITIAL_BID",
+          amount: roundedPrice,
+          note: payload.notes || "Initial tow quote submitted",
+          createdAt: new Date(),
+        },
+      ],
       status: "PENDING",
     });
 
     return {
       success: true,
       bid: mapBidToDto(created),
+    };
+  },
+
+  /**
+   * Motorist (or Vendor) proposes a counter-offer price before committing!
+   * Example: Vendor offered $100, Motorist counters $85. If Vendor agrees -> Deal Done!
+   */
+  async proposeCounter(bidCode, { actor = "MOTORIST", proposedPrice, note = "" }) {
+    const bid = await bidRepository.findByCode(bidCode);
+    if (!bid) throw new NotFoundError(`Bid ${bidCode} not found`);
+    if (bid.status !== "PENDING") {
+      throw new ConflictError("This bid is no longer open for negotiation.");
+    }
+
+    const sos = await sosRepository.findByCode(bid.sosCode);
+    if (!sos) throw new NotFoundError(`SOS ${bid.sosCode} not found`);
+    if (sos.status !== "OPEN_FOR_BIDS") {
+      throw new ConflictError("This SOS request is already locked with a tow truck.");
+    }
+
+    const cleanPrice = Number(Number(proposedPrice).toFixed(2));
+    const nextNegStatus = actor === "MOTORIST" ? "COUNTER_BY_MOTORIST" : "COUNTER_BY_VENDOR";
+
+    const updateDoc = {
+      $set: {
+        initialBidPrice: bid.initialBidPrice ?? bid.bidPrice,
+        negotiationStatus: nextNegStatus,
+        pendingCounterPrice: cleanPrice,
+        pendingCounterBy: actor,
+        pendingCounterNote: note,
+        ...(actor === "VENDOR" ? { bidPrice: cleanPrice } : {}),
+      },
+      $push: {
+        negotiationHistory: {
+          actor,
+          action: "COUNTER_OFFER",
+          amount: cleanPrice,
+          note:
+            note ||
+            (actor === "MOTORIST"
+              ? `Motorist offered $${cleanPrice} CAD (deal locks if you agree!)`
+              : `Tow vendor countered at $${cleanPrice} CAD`),
+          createdAt: new Date(),
+        },
+      },
+    };
+
+    const updated = await bidRepository.updateByCode(bidCode, updateDoc);
+    const updatedDto = mapBidToDto(updated);
+
+    if (actor === "MOTORIST") {
+      await dispatchUseCase
+        .notifyCounterOfferToVendor(mapSosToDto(sos), updatedDto, cleanPrice, note)
+        .catch(() => {});
+    }
+
+    return {
+      success: true,
+      message:
+        actor === "MOTORIST"
+          ? `Your $${cleanPrice} CAD counter-offer was sent to ${updatedDto.providerName}! If they agree, your deal locks automatically.`
+          : `Your $${cleanPrice} CAD counter-offer was sent to the motorist!`,
+      bid: updatedDto,
+    };
+  },
+
+  /**
+   * Vendor (or Motorist) responds to an active counter-offer:
+   * - ACCEPT: updates bidPrice to the agreed counter price & immediately locks the deal!
+   * - COUNTER: sends a new counter-offer price back to the other party!
+   * - DECLINE: declines the counter while keeping the bid open at its previous price!
+   */
+  async respondToCounter(bidCode, { actor = "VENDOR", decision, counterPrice, note = "" }) {
+    const bid = await bidRepository.findByCode(bidCode);
+    if (!bid) throw new NotFoundError(`Bid ${bidCode} not found`);
+    if (bid.status !== "PENDING") {
+      throw new ConflictError("This bid is no longer open for negotiation.");
+    }
+
+    const sos = await sosRepository.findByCode(bid.sosCode);
+    if (!sos) throw new NotFoundError(`SOS ${bid.sosCode} not found`);
+    if (sos.status !== "OPEN_FOR_BIDS") {
+      throw new ConflictError("This SOS request is already locked with a tow truck.");
+    }
+
+    if (decision === "ACCEPT") {
+      const agreedPrice = Number(
+        (bid.pendingCounterPrice !== null && bid.pendingCounterPrice !== undefined
+          ? bid.pendingCounterPrice
+          : bid.bidPrice
+        ).toFixed(2)
+      );
+
+      await bidRepository.updateByCode(bidCode, {
+        $set: {
+          initialBidPrice: bid.initialBidPrice ?? bid.bidPrice,
+          bidPrice: agreedPrice,
+          negotiationStatus: "AGREED",
+          pendingCounterPrice: null,
+          pendingCounterBy: null,
+          pendingCounterNote: "",
+        },
+        $push: {
+          negotiationHistory: {
+            actor,
+            action: "ACCEPTED_DEAL",
+            amount: agreedPrice,
+            note: note || `${actor === "VENDOR" ? "Tow vendor" : "Motorist"} agreed to $${agreedPrice} CAD — Deal Done!`,
+            createdAt: new Date(),
+          },
+        },
+      });
+
+      return this.commitAndLockBid(bidCode);
+    }
+
+    if (decision === "COUNTER") {
+      if (!counterPrice || Number(counterPrice) < 20) {
+        throw new AppError("Please enter a valid counter price (minimum $20).", 400);
+      }
+      return this.proposeCounter(bidCode, {
+        actor,
+        proposedPrice: Number(counterPrice),
+        note,
+      });
+    }
+
+    // DECLINE
+    const updated = await bidRepository.updateByCode(bidCode, {
+      $set: {
+        negotiationStatus: "DECLINED",
+        pendingCounterPrice: null,
+        pendingCounterBy: null,
+        pendingCounterNote: note || "",
+      },
+      $push: {
+        negotiationHistory: {
+          actor,
+          action: "DECLINED_COUNTER",
+          amount: Number(bid.bidPrice),
+          note: note || `Kept offer at $${bid.bidPrice} CAD`,
+          createdAt: new Date(),
+        },
+      },
+    });
+
+    return {
+      success: true,
+      message: `Counter-offer declined. Standing offer remains $${updated.bidPrice} CAD.`,
+      bid: mapBidToDto(updated),
+    };
+  },
+
+  /**
+   * Allows a Tow Vendor to adjust/lower their own bid price after seeing competing offers!
+   */
+  async updateBidPrice(bidCode, { bidPrice, etaMinutes, note = "" }) {
+    const bid = await bidRepository.findByCode(bidCode);
+    if (!bid) throw new NotFoundError(`Bid ${bidCode} not found`);
+    if (bid.status !== "PENDING") {
+      throw new ConflictError("Cannot update price on a bid that is no longer pending.");
+    }
+
+    const cleanPrice = Number(Number(bidPrice).toFixed(2));
+    const updates = {
+      $set: {
+        initialBidPrice: bid.initialBidPrice ?? bid.bidPrice,
+        bidPrice: cleanPrice,
+        ...(etaMinutes ? { etaMinutes: Number(etaMinutes) } : {}),
+        ...(note ? { notes: note } : {}),
+      },
+      $push: {
+        negotiationHistory: {
+          actor: "VENDOR",
+          action: "PRICE_UPDATED",
+          amount: cleanPrice,
+          note: note || `Vendor updated bid to $${cleanPrice} CAD to stay competitive`,
+          createdAt: new Date(),
+        },
+      },
+    };
+
+    const updated = await bidRepository.updateByCode(bidCode, updates);
+    return {
+      success: true,
+      message: `Bid updated to $${cleanPrice} CAD!`,
+      bid: mapBidToDto(updated),
     };
   },
 
@@ -137,12 +336,23 @@ export const bidUseCase = {
           locationSource: eff.locationSource,
         },
         distanceToPickupKm: realisticApproachKm,
+        initialBidPrice: bidPrice,
         bidPrice,
         etaMinutes,
         includesWinch: idx === 0 || sos.issueType === "SNOW_DITCH_WINCH",
         includesWarmCabSeats: idx === 0 ? 4 : idx === 1 ? 3 : 2,
         acceptsCaaReimbursement: Boolean(p.acceptsCaaAaa),
         notes: `Ready to tow your ${sos.vehicle.color} ${sos.vehicle.make} ${sos.vehicle.model} directly to ${sos.dropoff.mechanicName || sos.dropoff.address}. Flat price guaranteed!`,
+        negotiationStatus: "NONE",
+        negotiationHistory: [
+          {
+            actor: "VENDOR",
+            action: "INITIAL_BID",
+            amount: bidPrice,
+            note: "Initial tow quote submitted",
+            createdAt: new Date(),
+          },
+        ],
         status: "PENDING",
       });
     }
@@ -171,6 +381,10 @@ export const bidUseCase = {
     const now = new Date();
     const estimatedArrivalAt = new Date(now.getTime() + etaMinutes * 60000);
 
+    const originalBidPrice = Number(bid.initialBidPrice ?? bid.bidPrice);
+    const finalBidPrice = Number(bid.bidPrice);
+    const negotiatedSavings = Number(Math.max(0, originalBidPrice - finalBidPrice).toFixed(2));
+
     const lockedBidData = {
       bidCode: bid.bidCode,
       providerCode: bid.providerCode,
@@ -179,7 +393,9 @@ export const bidUseCase = {
       driverPhone: bid.driverPhone,
       truckType: bid.truckType,
       truckPlate: bid.truckPlate,
-      bidPrice: bid.bidPrice,
+      originalBidPrice,
+      bidPrice: finalBidPrice,
+      negotiatedSavings,
       etaMinutes,
       lockedAt: now,
       estimatedArrivalAt,

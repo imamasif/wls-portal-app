@@ -16,6 +16,8 @@ export function mapPaymentToDto(doc) {
     cardLast4: p.cardLast4,
     region: p.region,
     currency: p.currency,
+    originalBidAmount: Number(p.originalBidAmount ?? p.towBidAmount),
+    negotiatedSavings: Number(p.negotiatedSavings || 0),
     towBidAmount: Number(p.towBidAmount),
     dispatchFee: Number(p.dispatchFee),
     taxLabel: p.taxLabel,

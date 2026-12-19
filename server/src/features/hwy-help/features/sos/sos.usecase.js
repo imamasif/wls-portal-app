@@ -7,8 +7,14 @@ import {
   haversineKm,
   interpolatePosition,
 } from "../../shared/geo.js";
+import { bidRepository } from "../bidding/bid.repository.js";
+import { mapBidToDto } from "../bidding/bid.mapper.js";
 import { dispatchUseCase } from "../dispatch/dispatch.usecase.js";
+import { mapPaymentToDto } from "../payments/payment.mapper.js";
+import { paymentRepository } from "../payments/payment.repository.js";
 import { providerRepository } from "../providers/provider.repository.js";
+import { mapReviewToDto } from "../reviews/review.mapper.js";
+import { reviewRepository } from "../reviews/review.repository.js";
 import { buildSosDetailResponse, buildSosListResponse, buildTrackingResponse } from "./sos.dto.js";
 import { mapSosToDto } from "./sos.mapper.js";
 import { sosRepository } from "./sos.repository.js";
@@ -58,6 +64,164 @@ export const sosUseCase = {
       items.sort((a, b) => a.distanceFromViewerKm - b.distanceFromViewerKm);
     }
     return buildSosListResponse(items);
+  },
+
+  /**
+   * Full Rescue History & Achievements KPI summary (all SOS records joined with bids, payments/receipts & reviews).
+   */
+  async getHistory({ status, providerCode, search } = {}) {
+    const filter = {};
+    if (status && status !== "ALL") filter.status = status;
+    if (providerCode) filter["lockedBid.providerCode"] = providerCode;
+
+    const sosDocs = await sosRepository.findAll(filter);
+    const sosCodes = sosDocs.map((d) => d.sosCode);
+
+    const [paymentDocs, bidDocs, reviewDocs] = await Promise.all([
+      sosCodes.length ? paymentRepository.findBySosCodes(sosCodes) : [],
+      sosCodes.length ? bidRepository.findBySosCodes(sosCodes) : [],
+      reviewRepository.findAll({}),
+    ]);
+
+    const paymentBySos = new Map();
+    for (const p of paymentDocs) {
+      if (!paymentBySos.has(p.sosCode)) paymentBySos.set(p.sosCode, mapPaymentToDto(p));
+    }
+
+    const bidsBySos = new Map();
+    for (const b of bidDocs) {
+      const arr = bidsBySos.get(b.sosCode) || [];
+      arr.push(mapBidToDto(b));
+      bidsBySos.set(b.sosCode, arr);
+    }
+
+    const reviewBySos = new Map();
+    for (const r of reviewDocs) {
+      reviewBySos.set(r.sosCode, mapReviewToDto(r));
+    }
+
+    let items = sosDocs.map((doc) => {
+      const dto = mapSosToDto(doc);
+      const payment = paymentBySos.get(dto.sosCode) || null;
+      const sosBids = bidsBySos.get(dto.sosCode) || [];
+      const winningBid = sosBids.find((b) => b.status === "ACCEPTED") || null;
+      const review = reviewBySos.get(dto.sosCode) || null;
+      const originalPrice = Number(
+        dto.lockedBid?.originalBidPrice ?? winningBid?.initialBidPrice ?? dto.lockedBid?.bidPrice ?? 0
+      );
+      const finalPrice = Number(dto.lockedBid?.bidPrice ?? winningBid?.bidPrice ?? 0);
+      const negotiatedSavings = Number(
+        Math.max(0, dto.lockedBid?.negotiatedSavings ?? (originalPrice > finalPrice ? originalPrice - finalPrice : 0)).toFixed(2)
+      );
+
+      return {
+        ...dto,
+        bidsCount: sosBids.length,
+        winningBid,
+        negotiationSummary: {
+          wasNegotiated: negotiatedSavings > 0 || (winningBid?.negotiationHistory?.length || 0) > 1,
+          originalPrice,
+          finalPrice,
+          negotiatedSavings,
+          rounds: winningBid?.negotiationHistory?.length || 0,
+        },
+        payment,
+        review,
+      };
+    });
+
+    if (search && search.trim()) {
+      const q = search.trim().toLowerCase();
+      items = items.filter((it) => {
+        const hay = [
+          it.sosCode,
+          it.motoristName,
+          it.vehicle?.make,
+          it.vehicle?.model,
+          it.vehicle?.licensePlate,
+          it.pickup?.address,
+          it.dropoff?.mechanicName,
+          it.dropoff?.address,
+          it.lockedBid?.providerName,
+          it.lockedBid?.driverName,
+          it.payment?.paymentCode,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        return hay.includes(q);
+      });
+    }
+
+    const completedCount = items.filter((i) => i.status === "COMPLETED").length;
+    const activeCount = items.filter((i) =>
+      ["EN_ROUTE_TO_PICKUP", "ARRIVED_AT_VEHICLE", "TOWING_TO_DROPOFF"].includes(i.status)
+    ).length;
+    const openForBidsCount = items.filter((i) => i.status === "OPEN_FOR_BIDS").length;
+    const paidItems = items.filter((i) => i.paymentStatus === "PAID" || Boolean(i.payment));
+    const totalPaidAmount = Number(
+      paidItems.reduce((acc, i) => acc + Number(i.payment?.totalCharged || 0), 0).toFixed(2)
+    );
+    const totalNegotiatedSavings = Number(
+      items.reduce((acc, i) => acc + Number(i.negotiationSummary?.negotiatedSavings || 0), 0).toFixed(2)
+    );
+    const negotiatedDealsCount = items.filter((i) => i.negotiationSummary?.negotiatedSavings > 0).length;
+    const totalTowDistanceKm = Number(
+      items.reduce((acc, i) => acc + Number(i.towDistanceKm || 0), 0).toFixed(1)
+    );
+    const ratedItems = items.filter((i) => i.review);
+    const averageRating = ratedItems.length
+      ? Number(
+          (
+            ratedItems.reduce((acc, i) => acc + Number(i.review.overallRating || 5), 0) / ratedItems.length
+          ).toFixed(1)
+        )
+      : null;
+
+    return {
+      success: true,
+      stats: {
+        totalRequests: items.length,
+        completedCount,
+        activeCount,
+        openForBidsCount,
+        helpsAchieved: completedCount + paidItems.length > 0 ? Math.max(completedCount, paidItems.length) : items.filter((i) => Boolean(i.lockedBid)).length,
+        lockedDealsCount: items.filter((i) => Boolean(i.lockedBid)).length,
+        paidCount: paidItems.length,
+        totalPaidAmount,
+        totalNegotiatedSavings,
+        negotiatedDealsCount,
+        totalTowDistanceKm,
+        averageRating,
+      },
+      history: items,
+    };
+  },
+
+  async markCompleted(sosCode) {
+    const doc = await sosRepository.findByCode(sosCode);
+    if (!doc) throw new NotFoundError(`SOS request ${sosCode} not found`);
+    if (!doc.lockedBid?.bidCode) {
+      throw new AppError("Lock a tow truck bid before completing the rescue.", 400);
+    }
+    const updated = await sosRepository.updateByCode(sosCode, {
+      status: "COMPLETED",
+      "liveTracking.active": false,
+      "liveTracking.phase": "COMPLETED",
+      "liveTracking.towLat": doc.dropoff.lat,
+      "liveTracking.towLng": doc.dropoff.lng,
+      "liveTracking.progressPct": 100,
+      "liveTracking.distanceRemainingKm": 0,
+      "liveTracking.etaMinutes": 0,
+      "liveTracking.speedKmh": 0,
+      "liveTracking.estimatedArrivalClock": "Arrived",
+      "liveTracking.lastUpdatedAt": new Date(),
+    });
+    return {
+      success: true,
+      message: "Rescue marked safely completed! Ready for receipt & review.",
+      sos: mapSosToDto(updated),
+    };
   },
 
   async acknowledgeDispatch(sosCode) {

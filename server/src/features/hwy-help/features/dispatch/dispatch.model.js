@@ -5,7 +5,7 @@ const dispatchAlertSchema = new mongoose.Schema(
     alertCode: { type: String, required: true, unique: true, index: true },
     eventType: {
       type: String,
-      enum: ["NEW_SOS_NEARBY", "BID_WON", "NEW_BID_RECEIVED"],
+      enum: ["NEW_SOS_NEARBY", "BID_WON", "NEW_BID_RECEIVED", "COUNTER_OFFER", "COUNTER_ACCEPTED"],
       required: true,
       index: true,
     },

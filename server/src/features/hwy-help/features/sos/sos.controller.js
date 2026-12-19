@@ -63,4 +63,26 @@ export const sosController = {
       next(err);
     }
   },
+
+  async history(req, res, next) {
+    try {
+      const result = await sosUseCase.getHistory({
+        status: req.query.status,
+        providerCode: req.query.providerCode,
+        search: req.query.search,
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async complete(req, res, next) {
+    try {
+      const result = await sosUseCase.markCompleted(req.params.sosCode);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
 };

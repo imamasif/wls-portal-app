@@ -39,6 +39,10 @@ export const paymentUseCase = {
     }
 
     const towBidAmount = Number(sos.lockedBid.bidPrice);
+    const originalBidAmount = Number(sos.lockedBid.originalBidPrice ?? towBidAmount);
+    const negotiatedSavings = Number(
+      sos.lockedBid.negotiatedSavings ?? Math.max(0, originalBidAmount - towBidAmount)
+    );
     const dispatchFee = Number(Math.min(18, Math.max(5, towBidAmount * 0.06)).toFixed(2));
     const taxCfg = TAX_TABLE[payload.region?.toUpperCase()] || TAX_TABLE.ON;
     const taxAmount = Number(((towBidAmount + dispatchFee) * taxCfg.rate).toFixed(2));
@@ -71,6 +75,8 @@ export const paymentUseCase = {
       cardLast4,
       region: payload.region?.toUpperCase() || "ON",
       currency: payload.region?.toUpperCase() === "US" ? "USD" : "CAD",
+      originalBidAmount,
+      negotiatedSavings,
       towBidAmount,
       dispatchFee,
       taxLabel: taxCfg.label,
@@ -95,6 +101,15 @@ export const paymentUseCase = {
     return {
       success: true,
       payment: mapPaymentToDto(doc),
+    };
+  },
+
+  async listAll() {
+    const docs = await paymentRepository.findAll({});
+    return {
+      success: true,
+      total: docs.length,
+      payments: docs.map(mapPaymentToDto),
     };
   },
 };

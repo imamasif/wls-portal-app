@@ -1,0 +1,26 @@
+body {
+  margin: 0;
+  padding: 0;
+  background-color: #f8fafc;
+  -webkit-font-smoothing: antialiased;
+}
+
+.hwy-map-pin {
+  background: transparent !important;
+  border: none !important;
+}
+
+@media print {
+  .hwy-no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+  }
+  .hwy-printable-receipt {
+    box-shadow: none !important;
+    border: 1px solid #adb5bd !important;
+    margin: 0 !important;
+    width: 100% !important;
+  }
+}

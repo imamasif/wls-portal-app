@@ -36,4 +36,31 @@ export const bidController = {
       next(err);
     }
   },
+
+  async counter(req, res, next) {
+    try {
+      const result = await bidUseCase.proposeCounter(req.params.bidCode, req.validated.body);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async respondCounter(req, res, next) {
+    try {
+      const result = await bidUseCase.respondToCounter(req.params.bidCode, req.validated.body);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async updatePrice(req, res, next) {
+    try {
+      const result = await bidUseCase.updateBidPrice(req.params.bidCode, req.validated.body);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
 };

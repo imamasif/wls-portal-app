@@ -11,6 +11,7 @@ import {
 const router = Router();
 
 router.get("/", validate(listSosQuerySchema, "query"), sosController.list);
+router.get("/history", sosController.history);
 router.post("/", validate(createSosSchema, "body"), sosController.create);
 router.get("/:sosCode", sosController.detail);
 router.get("/:sosCode/tracking", sosController.tracking);
@@ -25,5 +26,6 @@ router.post(
   sosController.stepTracking
 );
 router.post("/:sosCode/driver-acknowledge", sosController.driverAcknowledge);
+router.post("/:sosCode/complete", sosController.complete);
 
 export default router;

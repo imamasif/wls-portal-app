@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "npm run build:hwyhelp && vite build",
+    "build:hwyhelp": "vite build --config vite.hwyhelp.config.js",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { NotFoundError } from "../../shared/errors.js";
 import { estimateDriveMinutes, googleMapsDirectionsUrl, haversineKm } from "../../shared/geo.js";
+import { computeMarketSummary } from "../bidding/bid.dto.js";
 import { mapBidToDto } from "../bidding/bid.mapper.js";
 import { bidRepository } from "../bidding/bid.repository.js";
 import { getEffectiveCoordinates, mapProviderToDto } from "../providers/provider.mapper.js";
@@ -144,7 +145,7 @@ export const dispatchUseCase = {
       `,
     });
 
-    const saved = await dispatchRepository.create({
+      const saved = await dispatchRepository.create({
       alertCode,
       eventType: "BID_WON",
       sosCode: sosDto.sosCode,
@@ -162,7 +163,34 @@ export const dispatchUseCase = {
   },
 
   /**
+   * Notifies a Tow Company when a motorist sends a counter-offer price to negotiate.
+   */
+  async notifyCounterOfferToVendor(sosDto, bidDto, proposedPrice, note = "") {
+    const providerDoc = await providerRepository.findByCode(bidDto.providerCode);
+    const recipientEmail = providerDoc?.email || "";
+    const alertCode = `ALT-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+    const title = `🤝 Counter-Offer: $${proposedPrice} CAD on ${sosDto.sosCode} (Your bid: $${bidDto.bidPrice})`;
+    const message = `${sosDto.motoristName} wants to negotiate! If you agree to $${proposedPrice} CAD, the deal locks immediately.${note ? ` Note: "${note}"` : ""}`;
+
+    const saved = await dispatchRepository.create({
+      alertCode,
+      eventType: "COUNTER_OFFER",
+      sosCode: sosDto.sosCode,
+      providerCode: bidDto.providerCode,
+      providerName: bidDto.providerName,
+      recipientEmail,
+      distanceKm: bidDto.distanceToPickupKm || 0,
+      title,
+      message,
+      emailDeliveryStatus: "QUEUED_NO_SMTP",
+      emailError: "",
+    });
+    return mapDispatchAlertToDto(saved);
+  },
+
+  /**
    * Real-time radar feed for the dedicated Tow Company Live Bidding Portal (?mode=tow).
+   * Includes full market transparency (what other vendors are offering) so vendors can bid reasonably!
    */
   async getTowCompanyLiveFeed(providerCode, { radiusKm = 200 } = {}) {
     const providerDoc = await providerRepository.findByCode(providerCode);
@@ -186,29 +214,56 @@ export const dispatchUseCase = {
     for (const sDoc of openSosDocs) {
       const sDto = mapSosToDto(sDoc, eff.lat, eff.lng);
       const existingBids = await bidRepository.findBySosCode(sDto.sosCode);
-      const myBidDoc = existingBids.find((b) => b.providerCode === providerCode);
+      const bidDtos = existingBids.map(mapBidToDto);
+      const myBidDto = bidDtos.find((b) => b.providerCode === providerCode) || null;
       const distKm = sDto.distanceFromViewerKm ?? 0;
 
-      // Always include if within radiusKm OR if this tow truck already bid OR was alerted
-      if (distKm <= radiusKm || myBidDoc || openSosDocs.length <= 10) {
+      // Always include if within radiusKm OR if this tow truck already bid OR few open calls
+      if (distKm <= radiusKm || myBidDto || openSosDocs.length <= 15) {
         const suggestedEta = estimateDriveMinutes(distKm, 72, sDto.weatherCondition);
         const suggestedPrice = Math.round(
           Number(providerDoc.baseHookFee || 75) +
             Math.max(2, Number(sDto.towDistanceKm || 10)) * Number(providerDoc.perKmRate || 2.8)
         );
+        const marketSummary = computeMarketSummary(bidDtos);
+        const competingBids = bidDtos.map((b, idx) => ({
+          bidCode: b.bidCode,
+          providerCode: b.providerCode,
+          providerName: b.providerName,
+          label: b.providerCode === providerCode ? `${b.providerName} (You)` : b.providerName || `Tow Truck #${idx + 1}`,
+          isMine: b.providerCode === providerCode,
+          bidPrice: b.bidPrice,
+          initialBidPrice: b.initialBidPrice,
+          etaMinutes: b.etaMinutes,
+          distanceToPickupKm: b.distanceToPickupKm,
+          includesWinch: b.includesWinch,
+          negotiationStatus: b.negotiationStatus,
+          pendingCounterPrice: b.pendingCounterPrice,
+          pendingCounterBy: b.pendingCounterBy,
+        }));
+
         incomingSosCalls.push({
           ...sDto,
           distanceToPickupKm: distKm,
           suggestedEtaMinutes: suggestedEta,
           suggestedBidPrice: suggestedPrice,
-          totalCompetingBids: existingBids.length,
-          alreadyBid: Boolean(myBidDoc),
-          myBid: myBidDoc ? mapBidToDto(myBidDoc) : null,
+          totalCompetingBids: bidDtos.length,
+          marketSummary,
+          competingBids,
+          alreadyBid: Boolean(myBidDto),
+          myBid: myBidDto,
+          hasMotoristCounter: Boolean(
+            myBidDto && myBidDto.negotiationStatus === "COUNTER_BY_MOTORIST" && myBidDto.pendingCounterPrice
+          ),
         });
       }
     }
 
-    incomingSosCalls.sort((a, b) => a.distanceToPickupKm - b.distanceToPickupKm);
+    // Prioritize calls where motorist sent a counter-offer to this vendor, then closest distance
+    incomingSosCalls.sort((a, b) => {
+      if (a.hasMotoristCounter !== b.hasMotoristCounter) return a.hasMotoristCounter ? -1 : 1;
+      return a.distanceToPickupKm - b.distanceToPickupKm;
+    });
 
     return buildTowFeedResponse({
       provider: providerDto,

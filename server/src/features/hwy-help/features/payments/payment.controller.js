@@ -18,4 +18,13 @@ export const paymentController = {
       next(err);
     }
   },
+
+  async listAll(_req, res, next) {
+    try {
+      const result = await paymentUseCase.listAll();
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
 };

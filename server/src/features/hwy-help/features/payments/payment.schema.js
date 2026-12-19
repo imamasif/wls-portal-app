@@ -4,7 +4,15 @@ export const checkoutPaymentSchema = z.object({
   sosCode: z.string().min(4).max(40),
   payerName: z.string().min(2).max(120),
   paymentMethod: z
-    .enum(["CREDIT_CARD", "DEBIT_VISA", "APPLE_PAY", "GOOGLE_PAY", "CAA_DIRECT_CLAIM"])
+    .enum([
+      "CREDIT_CARD",
+      "DEBIT_VISA",
+      "APPLE_PAY",
+      "GOOGLE_PAY",
+      "INTERAC_ETRANSFER",
+      "CASH_TO_DRIVER",
+      "CAA_DIRECT_CLAIM",
+    ])
     .default("CREDIT_CARD"),
   cardNumber: z.string().min(4).max(25).default("4242424242424242"),
   cardExpiry: z.string().max(10).default("12/28"),

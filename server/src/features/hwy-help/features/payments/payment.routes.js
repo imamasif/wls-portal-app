@@ -5,6 +5,7 @@ import { checkoutPaymentSchema } from "./payment.schema.js";
 
 const router = Router();
 
+router.get("/", paymentController.listAll);
 router.post("/checkout", validate(checkoutPaymentSchema, "body"), paymentController.checkout);
 router.get("/sos/:sosCode", paymentController.getBySos);
 

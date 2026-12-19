@@ -9,6 +9,10 @@
     "build": "npm run build:client",
     "start": "node server/server.js",
     "server": "npm --prefix server run dev",
-    "client": "npm --prefix client run dev"
+    "client": "npm --prefix client run dev",
+    "test:hwyhelp-e2e": "node server/test_hwyhelp_playwright_e2e.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.0"
   }
 }
