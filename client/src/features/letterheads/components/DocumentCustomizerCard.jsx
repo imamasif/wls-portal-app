@@ -48,10 +48,20 @@ import {
   IconFileText,
   IconEdit,
   IconRefresh,
+  IconChevronLeft,
+  IconChevronRight,
+  IconFolderOpen,
 } from '@tabler/icons-react';
 import { SignaturePadModal } from './SignaturePadModal';
 import { letterheadApi } from '../api/letterheadApi';
 import { parseDocxFile, escapeHtml } from '../utils/docxPreviewParser';
+import {
+  CUSTOM_CANVAS_WIDTH,
+  loadCustomPdfPages,
+  loadCustomImageFile,
+  exportSignedPdfFromPdf,
+  exportSignedFromImage,
+} from '../utils/customFileSigner';
 
 const FONT_OPTIONS = [
   { value: 'Segoe UI', label: 'Segoe UI (Modern)' },
@@ -125,8 +135,14 @@ const DEFAULT_TEMPLATES = {
 };
 
 export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
-  const [baseType, setBaseType] = useState('iipc'); // 'iipc' | 'bp' | 'blank'
-  const [userDocx, setUserDocx] = useState(null);
+  const [baseType, setBaseType] = useState('iipc'); // 'iipc' | 'bp' | 'blank' | 'custom'
+  const [userFile, setUserFile] = useState(null);
+  const [customFileKind, setCustomFileKind] = useState(null); // null | 'pdf' | 'image' | 'docx' | 'txt'
+  const [customPdfData, setCustomPdfData] = useState(null); // { pdfBytes, pageCount, pages }
+  const [customImageData, setCustomImageData] = useState(null); // { dataUrl, width, height, canvasHeight }
+  const [currentPage, setCurrentPage] = useState(1);
+  const [isDragOverUpload, setIsDragOverUpload] = useState(false);
+
   const [docHtml, setDocHtml] = useState(DEFAULT_TEMPLATES.iipc);
   const [docFileName, setDocFileName] = useState('IIPC Canada Official Letterhead Template');
   const [docStats, setDocStats] = useState(null);
@@ -144,6 +160,7 @@ export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
       font: 'Segoe UI',
       color: '#334155',
       fontSize: 13,
+      page: 1,
     },
   ]);
   const [selectedId, setSelectedId] = useState('date-1');
@@ -157,12 +174,46 @@ export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
 
   const canvasRef = useRef(null);
   const draggingRef = useRef(null);
+  const customFileInputRef = useRef(null);
 
   const selectedElement = elements.find((el) => el.id === selectedId) || null;
+  const activePdfPage =
+    customFileKind === 'pdf' && customPdfData?.pages?.length
+      ? customPdfData.pages[Math.min(currentPage - 1, customPdfData.pages.length - 1)]
+      : null;
 
-  // Update default document preview when baseType changes (if no custom docx uploaded)
+  const activeCanvasHeight =
+    customFileKind === 'pdf' && activePdfPage
+      ? activePdfPage.canvasHeight
+      : customFileKind === 'image' && customImageData
+      ? customImageData.canvasHeight
+      : 880;
+
+  const visibleElements =
+    customFileKind === 'pdf'
+      ? elements.filter((el) => (el.page || 1) === currentPage)
+      : elements;
+
+  // Cleanup any client-side blob URLs on unmount or result replacement
   useEffect(() => {
-    if (userDocx) return; // Keep user's uploaded document
+    return () => {
+      if (result?.isClientExport) {
+        if (result.pdfBlobUrl) URL.revokeObjectURL(result.pdfBlobUrl);
+        if (result.pngBlobUrl) URL.revokeObjectURL(result.pngBlobUrl);
+      }
+    };
+  }, [result]);
+
+  // Update default document preview when baseType changes (if no custom file uploaded)
+  useEffect(() => {
+    if (userFile) return; // Keep user's uploaded document
+
+    if (baseType === 'custom') {
+      setDocHtml('');
+      setDocFileName('No Custom Document Uploaded Yet');
+      setDocStats(null);
+      return;
+    }
 
     setDocHtml(DEFAULT_TEMPLATES[baseType] || DEFAULT_TEMPLATES.iipc);
     setDocFileName(
@@ -173,49 +224,205 @@ export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
         : 'IIPC Canada Official Letterhead Template'
     );
     setDocStats(null);
-  }, [baseType, userDocx]);
+  }, [baseType, userFile]);
 
-  // Handle uploaded document from FileInput
-  const handleDocxChange = async (file) => {
-    setUserDocx(file);
-    if (!file) {
+  const clearUploadedFile = (nextBase = baseType) => {
+    setUserFile(null);
+    setCustomFileKind(null);
+    setCustomPdfData(null);
+    setCustomImageData(null);
+    setCurrentPage(1);
+    setResult(null);
+    setError(null);
+    if (customFileInputRef.current) customFileInputRef.current.value = '';
+
+    if (nextBase === 'custom') {
+      setDocHtml('');
+      setDocFileName('No Custom Document Uploaded Yet');
+      setDocStats(null);
+    } else {
+      setDocHtml(DEFAULT_TEMPLATES[nextBase] || DEFAULT_TEMPLATES.iipc);
       setDocFileName(
-        baseType === 'bp'
+        nextBase === 'bp'
           ? 'BP Official Letterhead Template'
-          : baseType === 'blank'
+          : nextBase === 'blank'
           ? 'Blank Page Document'
           : 'IIPC Canada Official Letterhead Template'
       );
-      setDocHtml(DEFAULT_TEMPLATES[baseType] || DEFAULT_TEMPLATES.iipc);
       setDocStats(null);
+    }
+  };
+
+  // Handle ANY uploaded custom document (PDF, Word .docx/.doc, Image PNG/JPG/WEBP, or TXT)
+  const handleCustomFileUpload = async (file) => {
+    if (!file) {
+      clearUploadedFile(baseType);
       return;
     }
 
-    setIsParsingDoc(true);
+    setError(null);
+    setResult(null);
+    setUserFile(file);
     setDocFileName(file.name);
+    setCurrentPage(1);
+    setIsParsingDoc(true);
+
+    const lowerName = (file.name || '').toLowerCase();
+    const mime = (file.type || '').toLowerCase();
+
     try {
-      const parsed = await parseDocxFile(file);
-      if (parsed.success) {
-        if (!parsed.isEmpty && parsed.html) {
-          setDocHtml(parsed.html);
-          setDocStats({ words: parsed.wordCount, paras: parsed.paraCount });
-        } else {
-          setDocHtml(`
-            <div style="border: 2px dashed #94a3b8; background: #f8fafc; padding: 24px; border-radius: 8px; text-align: center; color: #475569; margin: 20px 0;">
-              <h3 style="margin-top: 0; color: #1e293b; font-size: 16px;">Document File Loaded: ${escapeHtml(file.name)}</h3>
-              <p style="margin-bottom: 8px; font-size: 13.5px;">This file was loaded successfully. It does not contain body paragraphs (e.g. it is a header/footer template or empty document).</p>
-              <p style="font-size: 12px; color: #64748b;">You can drag elements from the palette above to position signatures, dates, checkmarks, and form controls anywhere on this document, or click <strong>"Edit Text"</strong> to type custom text.</p>
-            </div>
-          `);
-          setDocStats({ words: 0, paras: 0 });
+      // 1. PDF File (.pdf)
+      if (lowerName.endsWith('.pdf') || mime === 'application/pdf') {
+        setBaseType('custom');
+        setCustomImageData(null);
+        const pdfInfo = await loadCustomPdfPages(file, CUSTOM_CANVAS_WIDTH);
+        setCustomPdfData(pdfInfo);
+        setCustomFileKind('pdf');
+        setDocHtml('');
+        setDocStats({ pages: pdfInfo.pageCount, kindLabel: 'PDF' });
+        return;
+      }
+
+      // 2. Image File (.png, .jpg, .jpeg, .webp)
+      if (
+        mime.startsWith('image/') ||
+        /\.(png|jpe?g|webp|gif|bmp)$/i.test(lowerName)
+      ) {
+        setBaseType('custom');
+        setCustomPdfData(null);
+        const imgInfo = await loadCustomImageFile(file, CUSTOM_CANVAS_WIDTH);
+        setCustomImageData(imgInfo);
+        setCustomFileKind('image');
+        setDocHtml('');
+        setDocStats({
+          width: imgInfo.width,
+          height: imgInfo.height,
+          kindLabel: 'Image',
+        });
+        return;
+      }
+
+      // 3. Plain Text / Structured Text / RTF / HTML / CSV / Markdown
+      if (
+        lowerName.endsWith('.txt') ||
+        lowerName.endsWith('.md') ||
+        lowerName.endsWith('.csv') ||
+        lowerName.endsWith('.json') ||
+        lowerName.endsWith('.rtf') ||
+        lowerName.endsWith('.html') ||
+        lowerName.endsWith('.htm') ||
+        lowerName.endsWith('.xml') ||
+        mime.startsWith('text/')
+      ) {
+        setCustomPdfData(null);
+        setCustomImageData(null);
+        setCustomFileKind('txt');
+        setBaseType('custom');
+        let txt = await file.text();
+        if (lowerName.endsWith('.html') || lowerName.endsWith('.htm') || lowerName.endsWith('.xml')) {
+          txt = txt.replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<[^>]+>/g, '\n');
+        } else if (lowerName.endsWith('.rtf')) {
+          txt = txt
+            .replace(/\\par[d]?/g, '\n')
+            .replace(/\\'[0-9a-f]{2}/gi, ' ')
+            .replace(/\\[a-z]+-?\d* ?/gi, '')
+            .replace(/[{}]/g, '');
         }
+        const paragraphs = txt
+          .split(/\r?\n/)
+          .map((p) => p.trim())
+          .filter(Boolean)
+          .map((p) => `<p style="margin: 8px 0; font-size: 13.5px; line-height: 1.65;">${escapeHtml(p)}</p>`)
+          .join('');
+        setDocHtml(paragraphs || '<p style="color:#64748b;">(Empty document — click Edit Text to type content)</p>');
+        const words = txt.trim() ? txt.trim().split(/\s+/).length : 0;
+        const paras = txt.split(/\r?\n/).filter((p) => p.trim()).length;
+        const extLabel = (lowerName.split('.').pop() || 'Text').toUpperCase();
+        setDocStats({ words, paras, kindLabel: extLabel });
+        return;
+      }
+
+      // 4. Modern Word Document (.docx)
+      if (
+        lowerName.endsWith('.docx') ||
+        mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      ) {
+        setCustomPdfData(null);
+        setCustomImageData(null);
+        setCustomFileKind('docx');
+        if (baseType !== 'iipc' && baseType !== 'bp') {
+          setBaseType('custom');
+        }
+        const parsed = await parseDocxFile(file);
+        if (parsed.success) {
+          if (!parsed.isEmpty && parsed.html) {
+            setDocHtml(parsed.html);
+            setDocStats({ words: parsed.wordCount, paras: parsed.paraCount, kindLabel: 'Word (.docx)' });
+          } else {
+            setDocHtml(`
+              <div style="border: 2px dashed #94a3b8; background: #f8fafc; padding: 24px; border-radius: 8px; text-align: center; color: #475569; margin: 20px 0;">
+                <h3 style="margin-top: 0; color: #1e293b; font-size: 16px;">Document File Loaded: ${escapeHtml(file.name)}</h3>
+                <p style="margin-bottom: 8px; font-size: 13.5px;">This file was loaded successfully. It does not contain body paragraphs (e.g. it is a header/footer template or empty document).</p>
+                <p style="font-size: 12px; color: #64748b;">Drag signatures, dates, checkmarks, and form controls onto the canvas, or click <strong>"Edit Text"</strong> to type custom text.</p>
+              </div>
+            `);
+            setDocStats({ words: 0, paras: 0, kindLabel: 'Word (.docx)' });
+          }
+        } else {
+          console.warn('Docx parse warning:', parsed.error);
+          setDocHtml(`<div style="color: #b91c1c; padding: 12px; background: #fef2f2; border-radius: 6px;">Notice: ${escapeHtml(parsed.error)}. Your file will be processed directly on the server upon export.</div>`);
+        }
+        return;
+      }
+
+      // 5. Legacy Word (.doc) or Any Other Custom File Type -> Extract readable text or open signable canvas
+      setCustomPdfData(null);
+      setCustomImageData(null);
+      setCustomFileKind('other');
+      if (baseType !== 'iipc' && baseType !== 'bp') {
+        setBaseType('custom');
+      }
+      const extLabel = (lowerName.includes('.') ? lowerName.split('.').pop() : 'FILE').toUpperCase();
+      let extractedParas = [];
+      try {
+        const buf = new Uint8Array(await file.arrayBuffer());
+        // Extract printable ASCII runs (useful for legacy .doc and mixed-format files)
+        const decoder = new TextDecoder('latin1');
+        const raw = decoder.decode(buf);
+        const chunks = raw.match(/[\x20-\x7E]{12,}/g) || [];
+        const filtered = chunks
+          .map((c) => c.trim())
+          .filter(
+            (c) =>
+              /[a-zA-Z]{3,}/.test(c) &&
+              !/^(Root Entry|WordDocument|CompObj|SummaryInformation|Microsoft Word|Calibri|Times New Roman|Normal|Heading)/i.test(c)
+          )
+          .slice(0, 60);
+        extractedParas = filtered;
+      } catch {
+        extractedParas = [];
+      }
+
+      if (extractedParas.length > 0) {
+        const html = extractedParas
+          .map((p) => `<p style="margin: 8px 0; font-size: 13.5px; line-height: 1.65;">${escapeHtml(p)}</p>`)
+          .join('');
+        setDocHtml(html);
+        const words = extractedParas.join(' ').split(/\s+/).filter(Boolean).length;
+        setDocStats({ words, paras: extractedParas.length, kindLabel: extLabel });
       } else {
-        console.warn('Docx parse warning:', parsed.error);
-        setDocHtml(`<div style="color: #b91c1c; padding: 12px; background: #fef2f2; border-radius: 6px;">Notice: ${escapeHtml(parsed.error)}. Your file will be processed directly on the server upon export.</div>`);
+        const sizeKb = Math.max(1, Math.round((file.size || 0) / 1024));
+        setDocHtml(`
+          <div style="border: 2px dashed #94a3b8; background: #f8fafc; padding: 24px; border-radius: 8px; text-align: center; color: #475569; margin: 20px 0;">
+            <h3 style="margin-top: 0; color: #1e293b; font-size: 16px;">Custom File Loaded: ${escapeHtml(file.name)} (${sizeKb} KB)</h3>
+            <p style="margin-bottom: 8px; font-size: 13.5px;">Place your signatures, dates, checkmarks, or text annotations anywhere on this canvas, or click <strong>"Edit Text"</strong> to paste/edit body text before downloading your signed Word (.docx) &amp; PDF (.pdf).</p>
+          </div>
+        `);
+        setDocStats({ words: 0, paras: 0, kindLabel: extLabel });
       }
     } catch (err) {
-      console.error('Failed to parse uploaded docx:', err);
-      setDocHtml(`<div style="color: #b91c1c; padding: 12px; background: #fef2f2; border-radius: 6px;">Failed to read ${escapeHtml(file.name)}: ${escapeHtml(err.message)}</div>`);
+      console.error('Failed to load uploaded document:', err);
+      setError(`Could not open "${file.name}": ${err.message}`);
     } finally {
       setIsParsingDoc(false);
     }
@@ -232,14 +439,16 @@ export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
   // Add Element Helpers
   const addElement = (type, extra = {}) => {
     const id = `el_${type}_${Date.now()}`;
+    const maxY = Math.max(200, activeCanvasHeight - 90);
     const newEl = {
       id,
       type,
       x: 60 + Math.floor(Math.random() * 80),
-      y: 160 + (elements.length * 40) % 360,
+      y: Math.min(maxY, 140 + (elements.length * 40) % 340),
       font: selectedElement?.font || 'Segoe UI',
       color: selectedElement?.color || '#0f172a',
       fontSize: 14,
+      page: currentPage,
       ...extra,
     };
     setElements((prev) => [...prev, newEl]);
@@ -252,12 +461,14 @@ export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
 
   const handleSaveSignature = (sigResult) => {
     const dataUrl = typeof sigResult === 'string' ? sigResult : sigResult?.dataUrl;
+    const targetY = Math.min(Math.max(120, activeCanvasHeight - 130), 520);
     addElement('signature', {
       dataUrl,
       width: 170,
       height: 55,
-      y: 520,
+      y: targetY,
       x: 380,
+      page: currentPage,
     });
   };
 
@@ -329,27 +540,65 @@ export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
     window.removeEventListener('mouseup', handleMouseUp);
   };
 
-  // Generate customized document
+  // Generate customized / signed document (handles custom PDF, custom Image, Word .docx, TXT, and IIPC/BP templates)
   const handleGenerate = async () => {
     try {
+      if (baseType === 'custom' && !userFile) {
+        setError('Please browse and upload your custom document (PDF, Word, Image, or TXT) first.');
+        return;
+      }
+
       setLoading(true);
       setError(null);
       setResult(null);
 
+      // 1. Uploaded PDF -> Pixel-accurate multi-page signed PDF export using pdf-lib
+      if (customFileKind === 'pdf' && customPdfData) {
+        const signedPdf = await exportSignedPdfFromPdf({
+          pdfBytes: customPdfData.pdfBytes,
+          pages: customPdfData.pages,
+          elements,
+          canvasWidth: CUSTOM_CANVAS_WIDTH,
+          originalFileName: userFile?.name || 'Document.pdf',
+        });
+        setResult(signedPdf);
+        return;
+      }
+
+      // 2. Uploaded Image (PNG/JPG/WEBP) -> Export BOTH Signed PDF and Signed PNG Image
+      if (customFileKind === 'image' && customImageData) {
+        const signedImg = await exportSignedFromImage({
+          imageInfo: customImageData,
+          elements,
+          canvasWidth: CUSTOM_CANVAS_WIDTH,
+          originalFileName: userFile?.name || 'Document.png',
+        });
+        setResult(signedImg);
+        return;
+      }
+
+      // 3. Word (.docx), TXT, or Built-in Template (IIPC / BP / Blank) -> Server export (.docx + .pdf)
       const plainText = docHtml ? docHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '';
+      const effectiveBase = baseType === 'custom' ? 'blank' : baseType;
 
       const data = await letterheadApi.customizeDocument({
-        file: userDocx,
-        baseType,
+        file: customFileKind === 'docx' ? userFile : null,
+        baseType: effectiveBase,
         elements,
         options: {
-          includeBismillah: baseType === 'iipc',
-          includeWatermark: baseType === 'bp',
+          includeBismillah: effectiveBase === 'iipc',
+          includeWatermark: effectiveBase === 'bp',
           bodyHtml: docHtml,
           bodyText: plainText,
         },
         userRole,
       });
+
+      if (userFile?.name) {
+        const baseName = userFile.name.replace(/\.[^.]+$/, '');
+        data.docxName = `Signed_${baseName}.docx`;
+        data.pdfName = `Signed_${baseName}.pdf`;
+      }
 
       setResult(data);
     } catch (err) {
@@ -362,6 +611,20 @@ export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
 
   const handleDownload = (type) => {
     if (!result) return;
+
+    if (result.isClientExport) {
+      const url = type === 'png' ? result.pngBlobUrl : result.pdfBlobUrl;
+      const name = type === 'png' ? result.pngName : result.pdfName;
+      if (!url) return;
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      return;
+    }
+
     const downloadName = type === 'docx' ? result.docxName : result.pdfName;
     const link = letterheadApi.getDownloadUrl(result.docId, type, downloadName);
 
@@ -401,8 +664,19 @@ export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
         {/* Base Template & Upload Selection */}
         <Paper p="sm" withBorder radius="md" style={{ background: '#faf5ff', borderColor: '#e9d5ff' }}>
           <Stack gap="xs">
+            {/* Hidden native file input — no accept filter so user can browse ANY file type (.doc, .docx, .pdf, images, .rtf, .txt, etc.) */}
+            <input
+              ref={customFileInputRef}
+              type="file"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const picked = e.target.files?.[0];
+                if (picked) handleCustomFileUpload(picked);
+              }}
+            />
+
             <Group justify="space-between" align="center" wrap="wrap" gap="sm">
-              <Group gap="xs" align="center">
+              <Group gap="xs" align="center" wrap="wrap">
                 <Text size="xs" fw={700} c="dark.7">
                   Base Template:
                 </Text>
@@ -413,7 +687,10 @@ export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
                   value={baseType}
                   onChange={(val) => {
                     setBaseType(val);
-                    if (!userDocx) {
+                    if (val !== 'custom' && (customFileKind === 'pdf' || customFileKind === 'image')) {
+                      // Switching back to IIPC/BP/Blank clears PDF/Image overlay cleanly
+                      clearUploadedFile(val);
+                    } else if (val !== 'custom' && !userFile) {
                       setDocHtml(DEFAULT_TEMPLATES[val] || DEFAULT_TEMPLATES.iipc);
                       setDocFileName(
                         val === 'bp'
@@ -429,70 +706,84 @@ export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
                     { label: 'IIPC Letterhead', value: 'iipc' },
                     { label: 'BP Letterhead', value: 'bp' },
                     { label: 'Blank Paper', value: 'blank' },
+                    { label: 'Upload Own File', value: 'custom' },
                   ]}
                 />
               </Group>
 
-              <Group gap="xs" style={{ flex: 1, minWidth: '260px' }}>
-                <FileInput
-                  size="xs"
-                  placeholder="Upload Word Document (.docx) to view content..."
-                  accept=".docx,.doc"
-                  value={userDocx}
-                  onChange={handleDocxChange}
-                  leftSection={<IconUpload size={14} />}
-                  clearable
-                  style={{ flex: 1 }}
-                />
+              <Group gap="xs" wrap="wrap">
                 <Button
                   size="xs"
-                  variant="light"
-                  color="grape"
-                  leftSection={<IconEdit size={13} />}
-                  onClick={() => {
-                    setRawTextToEdit(docHtml ? docHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '');
-                    setEditTextModalOpen(true);
-                  }}
+                  variant="filled"
+                  color="teal"
+                  leftSection={<IconUpload size={14} />}
+                  onClick={() => customFileInputRef.current?.click()}
                 >
-                  Edit Text
+                  {userFile ? 'Change Uploaded File' : 'Browse & Upload Any File (.pdf, .doc, .docx, Image, etc.)'}
                 </Button>
-                {userDocx && (
+
+                {customFileKind !== 'pdf' && customFileKind !== 'image' && (
                   <Button
                     size="xs"
-                    variant="subtle"
-                    color="gray"
-                    leftSection={<IconRefresh size={13} />}
+                    variant="light"
+                    color="grape"
+                    leftSection={<IconEdit size={13} />}
                     onClick={() => {
-                      setUserDocx(null);
-                      setDocFileName(
-                        baseType === 'bp'
-                          ? 'BP Official Letterhead Template'
-                          : baseType === 'blank'
-                          ? 'Blank Page Document'
-                          : 'IIPC Canada Official Letterhead Template'
-                      );
-                      setDocHtml(DEFAULT_TEMPLATES[baseType] || DEFAULT_TEMPLATES.iipc);
-                      setDocStats(null);
+                      setRawTextToEdit(docHtml ? docHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '');
+                      setEditTextModalOpen(true);
                     }}
                   >
-                    Reset
+                    Edit Text
+                  </Button>
+                )}
+
+                {userFile && (
+                  <Button
+                    size="xs"
+                    variant="light"
+                    color="red"
+                    leftSection={<IconRefresh size={13} />}
+                    onClick={() => clearUploadedFile(baseType)}
+                  >
+                    Remove File
                   </Button>
                 )}
               </Group>
             </Group>
 
-            {/* Content Status Bar */}
-            <Group justify="space-between" align="center" wrap="wrap">
-              <Group gap="xs">
+            {/* Content Status Bar + Multi-Page PDF Switcher */}
+            <Group justify="space-between" align="center" wrap="wrap" gap="xs">
+              <Group gap="xs" wrap="wrap">
                 <Badge
-                  color={userDocx ? 'teal' : 'indigo'}
+                  color={userFile ? 'teal' : baseType === 'custom' ? 'orange' : 'indigo'}
                   variant="light"
                   size="xs"
-                  leftSection={<IconFileTypeDocx size={12} />}
+                  leftSection={
+                    customFileKind === 'pdf' ? (
+                      <IconFileTypePdf size={12} />
+                    ) : customFileKind === 'image' ? (
+                      <IconPhoto size={12} />
+                    ) : (
+                      <IconFileTypeDocx size={12} />
+                    )
+                  }
                 >
-                  {userDocx ? `Uploaded Document: ${docFileName}` : `Active Template: ${docFileName || 'Standard Template'}`}
+                  {userFile
+                    ? `Uploaded ${docStats?.kindLabel || 'Document'}: ${docFileName}`
+                    : `Active Template: ${docFileName || 'Standard Template'}`}
                 </Badge>
-                {docStats && (
+
+                {docStats?.pages && (
+                  <Badge color="red" variant="dot" size="xs">
+                    {docStats.pages} {docStats.pages === 1 ? 'Page' : 'Pages'} (Original PDF Preserved)
+                  </Badge>
+                )}
+                {docStats?.width && docStats?.height && (
+                  <Badge color="teal" variant="dot" size="xs">
+                    {docStats.width} × {docStats.height}px Image
+                  </Badge>
+                )}
+                {docStats?.words !== undefined && (
                   <Badge color="blue" variant="dot" size="xs">
                     {docStats.words} words &bull; {docStats.paras} paragraphs
                   </Badge>
@@ -500,13 +791,40 @@ export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
                 {isParsingDoc && (
                   <Group gap={4}>
                     <Loader size={12} color="indigo" />
-                    <Text size="11px" c="dimmed">Parsing document content...</Text>
+                    <Text size="11px" c="dimmed">Loading uploaded document...</Text>
                   </Group>
                 )}
               </Group>
-              <Text size="11px" c="dimmed">
-                Drag any element over your document to place signatures, dates, and form controls.
-              </Text>
+
+              {customFileKind === 'pdf' && customPdfData && customPdfData.pageCount > 1 ? (
+                <Group gap={6}>
+                  <Button
+                    size="compact-xs"
+                    variant="default"
+                    disabled={currentPage <= 1}
+                    leftSection={<IconChevronLeft size={13} />}
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  >
+                    Prev Page
+                  </Button>
+                  <Badge color="grape" variant="filled" size="sm">
+                    Page {currentPage} / {customPdfData.pageCount}
+                  </Badge>
+                  <Button
+                    size="compact-xs"
+                    variant="default"
+                    disabled={currentPage >= customPdfData.pageCount}
+                    rightSection={<IconChevronRight size={13} />}
+                    onClick={() => setCurrentPage((p) => Math.min(customPdfData.pageCount, p + 1))}
+                  >
+                    Next Page
+                  </Button>
+                </Group>
+              ) : (
+                <Text size="11px" c="dimmed">
+                  Upload any PDF, Word (.docx), Image, or TXT file, drag your signature onto it, and download signed!
+                </Text>
+              )}
             </Group>
           </Stack>
         </Paper>
@@ -736,6 +1054,35 @@ export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
                   />
                 )}
 
+                {(selectedElement.type === 'signature' || selectedElement.type === 'image') && (
+                  <Group gap="xs">
+                    <NumberInput
+                      size="xs"
+                      label={null}
+                      prefix="Width: "
+                      suffix="px"
+                      min={40}
+                      max={450}
+                      step={10}
+                      value={selectedElement.width || (selectedElement.type === 'signature' ? 170 : 110)}
+                      onChange={(val) => {
+                        const newW = Number(val) || 120;
+                        const oldW = selectedElement.width || (selectedElement.type === 'signature' ? 170 : 110);
+                        const oldH = selectedElement.height || (selectedElement.type === 'signature' ? 55 : 110);
+                        const ratio = oldH / Math.max(1, oldW);
+                        setElements((prev) =>
+                          prev.map((el) =>
+                            el.id === selectedId
+                              ? { ...el, width: newW, height: Math.max(24, Math.round(newW * ratio)) }
+                              : el
+                          )
+                        );
+                      }}
+                      style={{ width: '140px' }}
+                    />
+                  </Group>
+                )}
+
                 <Tooltip label="Delete element">
                   <ActionIcon
                     color="red"
@@ -804,14 +1151,15 @@ export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
             }
           `}</style>
 
-          {/* Simulated Letter Paper (680px wide, min 880px tall) */}
+          {/* Simulated Letter Paper (680px wide, dynamic height for uploaded PDFs/Images) */}
           <Paper
             ref={canvasRef}
             shadow="lg"
             radius="sm"
             style={{
-              width: '680px',
-              minHeight: '880px',
+              width: `${CUSTOM_CANVAS_WIDTH}px`,
+              minHeight: `${activeCanvasHeight}px`,
+              height: customFileKind === 'pdf' || customFileKind === 'image' ? `${activeCanvasHeight}px` : undefined,
               backgroundColor: '#ffffff',
               position: 'relative',
               overflow: 'hidden',
@@ -819,6 +1167,17 @@ export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
               boxShadow: '0 12px 28px -5px rgba(0,0,0,0.12), 0 8px 10px -6px rgba(0,0,0,0.08)',
             }}
             onClick={() => setSelectedId(null)}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragOverUpload(true);
+            }}
+            onDragLeave={() => setIsDragOverUpload(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDragOverUpload(false);
+              const dropped = e.dataTransfer?.files?.[0];
+              if (dropped) handleCustomFileUpload(dropped);
+            }}
           >
             {/* Template Header Banner */}
             {baseType === 'iipc' && (
@@ -854,59 +1213,154 @@ export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
               />
             )}
 
-            {/* Base Document Content Area */}
-            <Box
-              p="xl"
-              style={{
-                minHeight: '620px',
-                paddingBottom: baseType !== 'blank' ? '140px' : '40px',
-                position: 'relative',
-                zIndex: 5,
-              }}
-            >
-              {baseType === 'iipc' && (
-                <Box ta="center" mb="md" style={{ pointerEvents: 'none' }}>
-                  <img
-                    src="/letterheads/iipc_bismillah.jpg"
-                    alt="Bismillah"
-                    style={{ maxHeight: '38px', maxWidth: '280px', objectFit: 'contain' }}
+            {/* Uploaded PDF Page Background */}
+            {customFileKind === 'pdf' && activePdfPage && (
+              <img
+                src={activePdfPage.dataUrl}
+                alt={`PDF Page ${activePdfPage.pageNumber}`}
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  width: '100%',
+                  height: '100%',
+                  objectFit: 'fill',
+                  display: 'block',
+                  pointerEvents: 'none',
+                  zIndex: 1,
+                }}
+              />
+            )}
+
+            {/* Uploaded Image Background */}
+            {customFileKind === 'image' && customImageData && (
+              <img
+                src={customImageData.dataUrl}
+                alt={docFileName}
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  width: '100%',
+                  height: '100%',
+                  objectFit: 'fill',
+                  display: 'block',
+                  pointerEvents: 'none',
+                  zIndex: 1,
+                }}
+              />
+            )}
+
+            {/* Empty Upload Dropzone when 'Upload Own File' is selected and no file uploaded yet */}
+            {baseType === 'custom' && !userFile && !isParsingDoc && (
+              <Box
+                p="xl"
+                style={{
+                  minHeight: '560px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  position: 'relative',
+                  zIndex: 5,
+                }}
+              >
+                <Paper
+                  p="xl"
+                  radius="lg"
+                  withBorder
+                  style={{
+                    width: '100%',
+                    maxWidth: '480px',
+                    textAlign: 'center',
+                    borderStyle: 'dashed',
+                    borderWidth: '2px',
+                    borderColor: isDragOverUpload ? '#0d9488' : '#a855f7',
+                    background: isDragOverUpload ? '#f0fdfa' : '#faf5ff',
+                    cursor: 'pointer',
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    customFileInputRef.current?.click();
+                  }}
+                >
+                  <Stack align="center" gap="sm">
+                    <ThemeIcon size={58} radius="xl" color="teal" variant="light">
+                      <IconFolderOpen size={30} />
+                    </ThemeIcon>
+                    <Text fw={700} size="lg" c="dark.8">
+                      Browse or Drop Your Own Document Here
+                    </Text>
+                    <Text size="sm" c="dimmed">
+                      Browse <strong>any file type</strong> — <strong>PDF (.pdf)</strong>, <strong>Word (.doc, .docx)</strong>,{' '}
+                      <strong>Images (.png, .jpg, .webp)</strong>, <strong>RTF / TXT / CSV / HTML</strong>, or any other file.
+                      Place your signature, date, or checkmarks anywhere and download the signed file back!
+                    </Text>
+                    <Button
+                      size="sm"
+                      color="teal"
+                      leftSection={<IconUpload size={16} />}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        customFileInputRef.current?.click();
+                      }}
+                    >
+                      Choose File From Computer
+                    </Button>
+                  </Stack>
+                </Paper>
+              </Box>
+            )}
+
+            {/* Base Document Content Area (Templates, Word .docx, or TXT) */}
+            {customFileKind !== 'pdf' && customFileKind !== 'image' && !(baseType === 'custom' && !userFile) && (
+              <Box
+                p="xl"
+                style={{
+                  minHeight: '620px',
+                  paddingBottom: baseType === 'iipc' || baseType === 'bp' ? '140px' : '40px',
+                  position: 'relative',
+                  zIndex: 5,
+                }}
+              >
+                {baseType === 'iipc' && (
+                  <Box ta="center" mb="md" style={{ pointerEvents: 'none' }}>
+                    <img
+                      src="/letterheads/iipc_bismillah.jpg"
+                      alt="Bismillah"
+                      style={{ maxHeight: '38px', maxWidth: '280px', objectFit: 'contain' }}
+                    />
+                  </Box>
+                )}
+
+                {isParsingDoc && (
+                  <Box ta="center" py="xl" style={{ pointerEvents: 'none' }}>
+                    <Loader size="sm" color="indigo" />
+                    <Text size="xs" c="dimmed" mt="xs">
+                      Rendering document contents into editor...
+                    </Text>
+                  </Box>
+                )}
+
+                {!isParsingDoc && docHtml && (
+                  <div
+                    className="docx-canvas-content"
+                    dangerouslySetInnerHTML={{ __html: docHtml }}
                   />
-                </Box>
-              )}
+                )}
 
-              {isParsingDoc && (
-                <Box ta="center" py="xl" style={{ pointerEvents: 'none' }}>
-                  <Loader size="sm" color="indigo" />
-                  <Text size="xs" c="dimmed" mt="xs">
-                    Rendering document contents into editor...
-                  </Text>
-                </Box>
-              )}
-
-              {!isParsingDoc && docHtml && (
-                <div
-                  className="docx-canvas-content"
-                  dangerouslySetInnerHTML={{ __html: docHtml }}
-                />
-              )}
-
-              {!isParsingDoc && !docHtml && (
-                <Stack gap="xs" style={{ opacity: 0.4, pointerEvents: 'none' }}>
-                  <Text fw={700} size="sm">
-                    OFFICIAL CORRESPONDENCE / AGREEMENT DOCUMENT
-                  </Text>
-                  <Text size="xs">
-                    This sample letter preview indicates the body text region of your document. Placed signatures, dates, checkmarks, textboxes, and numeric fields appear dynamically in real time and export directly to Word (.docx) and PDF (.pdf).
-                  </Text>
-                  <Text size="xs">
-                    Upload your Word document above to see its exact text and drag elements precisely where needed.
-                  </Text>
-                </Stack>
-              )}
-            </Box>
+                {!isParsingDoc && !docHtml && (
+                  <Stack gap="xs" style={{ opacity: 0.4, pointerEvents: 'none' }}>
+                    <Text fw={700} size="sm">
+                      OFFICIAL CORRESPONDENCE / AGREEMENT DOCUMENT
+                    </Text>
+                    <Text size="xs">
+                      Upload any PDF, Word (.docx), Image, or TXT document above to view and sign it directly.
+                    </Text>
+                  </Stack>
+                )}
+              </Box>
+            )}
 
             {/* Placed Interactive Elements */}
-            {elements.map((el) => {
+            {visibleElements.map((el) => {
               const isSelected = el.id === selectedId;
               const style = {
                 position: 'absolute',
@@ -1111,7 +1565,13 @@ export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
           onClick={handleGenerate}
           disabled={loading}
         >
-          {loading ? 'Compiling Document & Form...' : 'Export Customized Document (Word & PDF)'}
+          {loading
+            ? 'Compiling Signed Document...'
+            : customFileKind === 'pdf'
+            ? 'Finalize & Export Signed PDF'
+            : customFileKind === 'image'
+            ? 'Finalize & Export Signed Document (PDF & PNG)'
+            : 'Export Customized / Signed Document (Word & PDF)'}
         </Button>
 
         {/* Result Action Panel */}
@@ -1123,7 +1583,7 @@ export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
                   <IconCheck size={12} />
                 </ThemeIcon>
                 <Text fw={600} size="xs" c="grape.9">
-                  Customized Document Generated Successfully!
+                  Signed Document Ready to Download! ({result.pdfName})
                 </Text>
               </Group>
               <Button
@@ -1133,20 +1593,22 @@ export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
                 leftSection={<IconEye size={12} />}
                 onClick={() => setPreviewOpen(true)}
               >
-                Preview Document
+                Preview Signed PDF
               </Button>
             </Group>
 
             <Group gap="xs" grow>
-              <Button
-                size="xs"
-                variant="filled"
-                color="blue"
-                leftSection={<IconFileTypeDocx size={16} />}
-                onClick={() => handleDownload('docx')}
-              >
-                Download Word (.docx)
-              </Button>
+              {!result.isClientExport && (
+                <Button
+                  size="xs"
+                  variant="filled"
+                  color="blue"
+                  leftSection={<IconFileTypeDocx size={16} />}
+                  onClick={() => handleDownload('docx')}
+                >
+                  Download Word (.docx)
+                </Button>
+              )}
               <Button
                 size="xs"
                 variant="filled"
@@ -1154,8 +1616,19 @@ export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
                 leftSection={<IconFileTypePdf size={16} />}
                 onClick={() => handleDownload('pdf')}
               >
-                Download PDF (.pdf)
+                Download Signed PDF (.pdf)
               </Button>
+              {result.pngBlobUrl && (
+                <Button
+                  size="xs"
+                  variant="filled"
+                  color="teal"
+                  leftSection={<IconPhoto size={16} />}
+                  onClick={() => handleDownload('png')}
+                >
+                  Download Signed Image (.png)
+                </Button>
+              )}
             </Group>
           </Paper>
         )}
