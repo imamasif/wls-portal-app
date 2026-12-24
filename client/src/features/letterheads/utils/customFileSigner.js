@@ -1,7 +1,41 @@
 import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
-import { renderPdfPageToDataUrl } from './pdfMakerEngine';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.js?url';
 
 export const CUSTOM_CANVAS_WIDTH = 680;
+
+let localPdfJsCache = null;
+
+async function getLocalPdfJs() {
+  if (localPdfJsCache) return localPdfJsCache;
+  const mod = await import('pdfjs-dist');
+  localPdfJsCache = mod.default || mod;
+  if (localPdfJsCache.GlobalWorkerOptions) {
+    localPdfJsCache.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+  }
+  return localPdfJsCache;
+}
+
+function extractLinesFromTextContent(textContent) {
+  const items = (textContent?.items || []).filter((it) => typeof it.str === 'string' && it.str.length > 0);
+  if (!items.length) return '';
+  let out = '';
+  let lastY = null;
+  for (const it of items) {
+    const curY = Array.isArray(it.transform) ? Math.round(it.transform[5]) : null;
+    if (lastY !== null && curY !== null && Math.abs(curY - lastY) > 4) {
+      out += '\n';
+    } else if (out && !out.endsWith(' ') && !out.endsWith('\n')) {
+      out += ' ';
+    }
+    out += it.str;
+    if (curY !== null) lastY = curY;
+  }
+  return out
+    .split('\n')
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n');
+}
 
 function hexToRgbColor(hex, fallback = [15, 23, 42]) {
   try {
@@ -91,7 +125,8 @@ function pickPdfFont(fonts, fontName, bold = false) {
 }
 
 /**
- * Loads all pages of an uploaded PDF file and renders crisp canvas previews.
+ * Loads all pages of an uploaded PDF file, renders crisp canvas previews via local bundled PDF.js worker,
+ * and extracts readable text from every page so "Edit Text" works on uploaded PDFs too.
  */
 export async function loadCustomPdfPages(file, canvasWidth = CUSTOM_CANVAS_WIDTH) {
   const arrayBuffer = await file.arrayBuffer();
@@ -99,13 +134,79 @@ export async function loadCustomPdfPages(file, canvasWidth = CUSTOM_CANVAS_WIDTH
   const pdfDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
   const pageCount = pdfDoc.getPageCount();
   const pages = [];
+  const extractedPageTexts = [];
+
+  let pdfJsDoc = null;
+  try {
+    const pdfjs = await getLocalPdfJs();
+    // Pass a copy of bytes because PDF.js may transfer the buffer to its worker
+    const task = pdfjs.getDocument({
+      data: new Uint8Array(pdfBytes),
+      useSystemFonts: true,
+    });
+    pdfJsDoc = await task.promise;
+  } catch (workerErr) {
+    console.warn('PDF.js worker load failed, retrying without worker:', workerErr);
+    try {
+      const pdfjs = await getLocalPdfJs();
+      const task = pdfjs.getDocument({
+        data: new Uint8Array(pdfBytes),
+        disableWorker: true,
+        useSystemFonts: true,
+      });
+      pdfJsDoc = await task.promise;
+    } catch (fallbackErr) {
+      console.error('PDF.js fallback failed:', fallbackErr);
+    }
+  }
 
   for (let i = 0; i < pageCount; i++) {
     const page = pdfDoc.getPage(i);
     const { width, height } = page.getSize();
     const canvasHeight = Math.max(260, Math.round((height / Math.max(1, width)) * canvasWidth));
-    // Render crisp preview image via PDF.js
-    const dataUrl = await renderPdfPageToDataUrl(pdfBytes, i + 1, 1.5);
+
+    let dataUrl = '';
+    if (pdfJsDoc) {
+      try {
+        const jsPage = await pdfJsDoc.getPage(i + 1);
+        const viewport = jsPage.getViewport({ scale: 1.6 });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.floor(viewport.width);
+        canvas.height = Math.floor(viewport.height);
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await jsPage.render({ canvasContext: ctx, viewport }).promise;
+        dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+
+        try {
+          const tc = await jsPage.getTextContent();
+          const pageTxt = extractLinesFromTextContent(tc);
+          if (pageTxt) {
+            extractedPageTexts.push(pageCount > 1 ? `--- Page ${i + 1} ---\n${pageTxt}` : pageTxt);
+          }
+        } catch {
+          // Scanned PDF without text layer — still renders cleanly as visual PDF!
+        }
+      } catch (renderErr) {
+        console.warn(`PDF page ${i + 1} render error:`, renderErr);
+      }
+    }
+
+    if (!dataUrl) {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvasWidth;
+      canvas.height = canvasHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#64748b';
+      ctx.font = '16px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`PDF Page ${i + 1} (${file.name})`, canvas.width / 2, canvas.height / 2);
+      dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+    }
+
     pages.push({
       pageNumber: i + 1,
       width,
@@ -119,6 +220,7 @@ export async function loadCustomPdfPages(file, canvasWidth = CUSTOM_CANVAS_WIDTH
     pdfBytes,
     pageCount,
     pages,
+    extractedText: extractedPageTexts.join('\n\n'),
   };
 }
 

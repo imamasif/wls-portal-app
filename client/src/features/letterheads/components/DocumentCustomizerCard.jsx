@@ -722,20 +722,25 @@ export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
                   {userFile ? 'Change Uploaded File' : 'Browse & Upload Any File (.pdf, .doc, .docx, Image, etc.)'}
                 </Button>
 
-                {customFileKind !== 'pdf' && customFileKind !== 'image' && (
-                  <Button
-                    size="xs"
-                    variant="light"
-                    color="grape"
-                    leftSection={<IconEdit size={13} />}
-                    onClick={() => {
+                <Button
+                  size="xs"
+                  variant="light"
+                  color="grape"
+                  leftSection={<IconEdit size={13} />}
+                  onClick={() => {
+                    if (customFileKind === 'pdf' && customPdfData) {
+                      setRawTextToEdit(
+                        customPdfData.extractedText ||
+                          'No selectable text layer was found in this PDF (it may be a scanned image PDF). You can still drag Signatures, Dates, and Text Boxes directly onto the PDF pages, or type custom text here to replace the canvas.'
+                      );
+                    } else {
                       setRawTextToEdit(docHtml ? docHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '');
-                      setEditTextModalOpen(true);
-                    }}
-                  >
-                    Edit Text
-                  </Button>
-                )}
+                    }
+                    setEditTextModalOpen(true);
+                  }}
+                >
+                  Edit Text
+                </Button>
 
                 {userFile && (
                   <Button
@@ -826,6 +831,25 @@ export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
                 </Text>
               )}
             </Group>
+
+            {/* Quick-Sign Action Strip when a custom PDF or Image is loaded */}
+            {(customFileKind === 'pdf' || customFileKind === 'image') && userFile && (
+              <Paper p="xs" radius="md" style={{ background: '#ecfdf5', border: '1px solid #6ee7b7' }}>
+                <Group justify="space-between" align="center" wrap="wrap" gap="xs">
+                  <Text size="xs" c="teal.9" fw={600}>
+                    ✓ {customFileKind === 'pdf' ? 'PDF' : 'Image'} loaded cleanly ({docFileName}) — drag your signature, date, or text box anywhere on the document, then click <strong>Finalize &amp; Export Signed PDF</strong> below.
+                  </Text>
+                  <Button
+                    size="compact-xs"
+                    color="indigo"
+                    leftSection={<IconWriting size={13} />}
+                    onClick={handleAddSignature}
+                  >
+                    + Sign Document Now
+                  </Button>
+                </Group>
+              </Paper>
+            )}
           </Stack>
         </Paper>
 
@@ -1683,7 +1707,9 @@ export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
       >
         <Stack gap="sm">
           <Text size="xs" c="dimmed">
-            Type or paste custom document text below. Clicking Apply will update the editor canvas immediately.
+            {customFileKind === 'pdf'
+              ? 'Showing text extracted from your uploaded PDF. To preserve the exact original PDF layout/form boxes while signing, click Cancel and drag Signatures or Text Boxes directly over the PDF. Or edit the text below and click Apply to switch into editable text mode.'
+              : 'Type or paste custom document text below. Clicking Apply will update the editor canvas immediately.'}
           </Text>
           <Textarea
             minRows={8}
@@ -1719,11 +1745,16 @@ export function DocumentCustomizerCard({ userRole = 'SUPER_USER' }) {
                     .filter((p) => p.length > 0)
                     .map((p) => `<p style="margin: 8px 0; font-size: 13.5px; line-height: 1.65;">${escapeHtml(p)}</p>`)
                     .join('');
+                  if (customFileKind === 'pdf' || customFileKind === 'image') {
+                    setCustomFileKind('txt');
+                    setCustomPdfData(null);
+                    setCustomImageData(null);
+                  }
                   setDocHtml(paragraphs || '<p style="color: #64748b;">(Empty document)</p>');
-                  setDocFileName('Custom Typed Document');
+                  if (!userFile) setDocFileName('Custom Typed Document');
                   const words = rawTextToEdit.trim() ? rawTextToEdit.trim().split(/\s+/).length : 0;
                   const paras = rawTextToEdit.split('\n').filter((p) => p.trim()).length;
-                  setDocStats({ words, paras });
+                  setDocStats({ words, paras, kindLabel: 'Edited Text' });
                   setEditTextModalOpen(false);
                 }}
               >

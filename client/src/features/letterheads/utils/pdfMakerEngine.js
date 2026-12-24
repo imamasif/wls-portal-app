@@ -1,4 +1,5 @@
 import { PDFDocument, rgb, degrees, StandardFonts } from 'pdf-lib';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.js?url';
 import { parseDocxFile } from './docxPreviewParser.js';
 
 let pdfjsLibCache = null;
@@ -9,8 +10,7 @@ async function getPdfJs() {
     const mod = await import('pdfjs-dist');
     pdfjsLibCache = mod.default || mod;
     if (pdfjsLibCache.GlobalWorkerOptions) {
-      pdfjsLibCache.GlobalWorkerOptions.workerSrc =
-        'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+      pdfjsLibCache.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
     }
   } catch (err) {
     console.warn('Could not load pdfjs-dist dynamically:', err);
